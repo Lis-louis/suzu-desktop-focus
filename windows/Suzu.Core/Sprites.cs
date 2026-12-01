@@ -4,12 +4,22 @@ using System.Text.Json.Serialization;
 namespace Suzu.Core;
 
 /// <summary>鈴の体の姿勢。画像素材はこの単位で用意する（docs/ASSETS.md）。</summary>
-public enum Pose { Stand, Walk, Sit, Sleep, Stretch, Joy, Surprise, Troubled, Fall, Dragged, Climb, Hang }
+public enum Pose
+{
+    Stand, Walk, Sit, Sleep, Stretch, Joy, Surprise, Troubled, Fall, Dragged, Climb, Hang,
+    // 生活の行動。絵がなければ Fallback の順に近いポーズで代用する
+    Eat, Chew, EatFinished, Nap, WakeUp, Rest, PrepareMeal, Interested, Groom,
+}
 
 public enum Facing { Front, Left, Right, Back }
 
 /// <summary>頭上に出す吹き出し記号。キャラクター画像は変えずに感情を補足する。</summary>
-public enum Emote { None, Sleepy, Joy, Surprise, Question, Heart, Dots, Stretch }
+public enum Emote
+{
+    None, Sleepy, Joy, Surprise, Question, Heart, Dots, Stretch,
+    // 生活の行動（言語によって変えるものは App 層で上書き）
+    Munch, Yummy, Hungry, Yawn, Sparkle,
+}
 
 public static class SpriteEnumExtensions
 {
@@ -18,6 +28,19 @@ public static class SpriteEnumExtensions
         Facing.Left => Facing.Right,
         Facing.Right => Facing.Left,
         _ => f,
+    };
+
+    /// <summary>絵がないときに代わりに使うポーズ（最後は立ち姿）</summary>
+    public static Pose? Fallback(this Pose p) => p switch
+    {
+        Pose.Eat => Pose.Sit,
+        Pose.Chew => Pose.Eat,
+        Pose.EatFinished => Pose.Joy,
+        Pose.Nap => Pose.Sleep,
+        Pose.WakeUp => Pose.Stretch,
+        Pose.Rest => Pose.Sit,
+        Pose.PrepareMeal or Pose.Interested or Pose.Groom => Pose.Stand,
+        _ => null,
     };
 
     /// <summary>manifest.json や連携 JSON で使う名前（"stand" など）</summary>
@@ -44,6 +67,11 @@ public static class SpriteEnumExtensions
         Emote.Heart => "♡",
         Emote.Dots => "…",
         Emote.Stretch => "ん〜",
+        Emote.Munch => "もぐもぐ",
+        Emote.Yummy => "おいしい♪",
+        Emote.Hungry => "ぐぅ…",
+        Emote.Yawn => "ふぁ…",
+        Emote.Sparkle => "✨",
         _ => null,
     };
 }
@@ -67,8 +95,21 @@ public sealed class SpriteManifest
         }
     }
 
+    /// <summary>家具・食べ物の画像（省略可。登録がなければ App 層が仮の絵を描く）</summary>
+    public sealed class ObjectEntry
+    {
+        public ObjectKind Kind { get; set; }
+        public List<string> Frames { get; set; } = [];
+        public ObjectEntry() { }
+        public ObjectEntry(ObjectKind kind, IEnumerable<string> frames) { Kind = kind; Frames = frames.ToList(); }
+    }
+
     public int Version { get; set; } = 1;
     public List<Entry> Entries { get; set; } = [];
+    public List<ObjectEntry>? Objects { get; set; }
+
+    /// <summary>manifest が参照している画像名すべて</summary>
+    public IEnumerable<string> AllFrames => Entries.SelectMany(e => e.Frames).Concat((Objects ?? []).SelectMany(o => o.Frames)).Distinct();
 
     public SpriteManifest() { }
     public SpriteManifest(IEnumerable<Entry> entries, int version = 1) { Entries = entries.ToList(); Version = version; }
@@ -132,6 +173,12 @@ public sealed class SpriteCatalog
         if (Lookup(pose) is { } r) return r;
         // 同じポーズの正面
         if (Find(pose, Facing.Front) is { } front) return Make(front, false, facing != Facing.Front);
+        // 近いポーズ（食べる → 座る など）
+        for (var q = pose.Fallback(); q is { } qp && qp != Pose.Stand; q = qp.Fallback())
+        {
+            var alt = Lookup(qp) ?? (Find(qp, Facing.Front) is { } qf ? Make(qf, false, true) : null);
+            if (alt is { } a) return a with { Bob = false, IsFallback = true };
+        }
         if (pose != Pose.Stand && Lookup(Pose.Stand) is { } st)
             return st with { Bob = false, IsFallback = true };
         if (Find(Pose.Stand, Facing.Front) is { } sf) return Make(sf, false, true);
@@ -140,7 +187,14 @@ public sealed class SpriteCatalog
 
     /// <summary>manifest が参照しているが存在しない画像名</summary>
     public List<string> MissingFiles(ISet<string> existing) =>
-        Manifest.Entries.SelectMany(e => e.Frames).Distinct().Where(n => !existing.Contains(n)).OrderBy(n => n, StringComparer.Ordinal).ToList();
+        Manifest.AllFrames.Where(n => !existing.Contains(n)).OrderBy(n => n, StringComparer.Ordinal).ToList();
+
+    /// <summary>家具・食べ物の画像（登録がなければ null）</summary>
+    public IReadOnlyList<string>? ObjectFrames(ObjectKind kind) =>
+        Manifest.Objects?.FirstOrDefault(o => o.Kind == kind && o.Frames.Count > 0)?.Frames;
+
+    /// <summary>家具・食べ物で画像が未登録のもの</summary>
+    public List<ObjectKind> MissingObjects() => Enum.GetValues<ObjectKind>().Where(k => ObjectFrames(k) == null).ToList();
 
     /// <summary>設計上必要だが未登録のポーズ×向き（ASSETS.md の自動レポート用）</summary>
     public static readonly (Pose Pose, Facing[] Facings)[] Required =
@@ -149,6 +203,10 @@ public sealed class SpriteCatalog
         (Pose.Sit, new[] { Facing.Front }), (Pose.Sleep, new[] { Facing.Front }), (Pose.Stretch, new[] { Facing.Front }), (Pose.Joy, new[] { Facing.Front }),
         (Pose.Surprise, new[] { Facing.Front }), (Pose.Troubled, new[] { Facing.Front }), (Pose.Fall, new[] { Facing.Front }), (Pose.Dragged, new[] { Facing.Front }),
         (Pose.Climb, new[] { Facing.Left, Facing.Right }), (Pose.Hang, new[] { Facing.Front }),
+        // 生活の行動
+        (Pose.Eat, new[] { Facing.Front }), (Pose.Chew, new[] { Facing.Front }), (Pose.EatFinished, new[] { Facing.Front }),
+        (Pose.Nap, new[] { Facing.Front }), (Pose.WakeUp, new[] { Facing.Front }), (Pose.Rest, new[] { Facing.Front }),
+        (Pose.PrepareMeal, new[] { Facing.Front }), (Pose.Interested, new[] { Facing.Front }), (Pose.Groom, new[] { Facing.Front }),
     };
 
     public List<(Pose Pose, Facing Facing)> MissingPoses() =>

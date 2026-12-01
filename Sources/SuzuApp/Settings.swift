@@ -1,6 +1,7 @@
 import Foundation
 import ServiceManagement
 import SwiftUI
+import SuzuCore
 
 /// ユーザー設定（UserDefaults に保存）
 final class AppSettings: ObservableObject {
@@ -42,6 +43,42 @@ final class AppSettings: ObservableObject {
     @Published var allowMirroring: Bool { didSet { d.set(allowMirroring, forKey: "allowMirroring") } }
     /// 素材が未完成の行動（座る・眠る・登る等）を立ち姿＋吹き出しで試す
     @Published var allowPlaceholders: Bool { didSet { d.set(allowPlaceholders, forKey: "allowPlaceholders") } }
+    /// 生活リズム（食事・睡眠・昼寝など）に従って過ごす
+    @Published var lifeEnabled: Bool { didSet { d.set(lifeEnabled, forKey: "lifeEnabled") } }
+    /// 鈴の 1 日の長さ（現実の分）。30・60・120 のほかは「カスタム」
+    @Published var lifeCycleMinutes: Double {
+        didSet {
+            let v = min(max(lifeCycleMinutes.rounded(), LifeCycleConfig.cycleRange.lowerBound), LifeCycleConfig.cycleRange.upperBound)
+            if v != lifeCycleMinutes { lifeCycleMinutes = v; return }
+            d.set(lifeCycleMinutes, forKey: "lifeCycleMinutes")
+            if lifeSleepMinutes > lifeCycleMinutes * 0.5 { lifeSleepMinutes = (lifeCycleMinutes / 6).rounded() }
+        }
+    }
+    /// そのうち夜の睡眠の長さ（現実の分）
+    @Published var lifeSleepMinutes: Double {
+        didSet {
+            let v = min(max(lifeSleepMinutes.rounded(), 1), max(1, (lifeCycleMinutes * 0.5).rounded(.down)))
+            if v != lifeSleepMinutes { lifeSleepMinutes = v; return }
+            d.set(lifeSleepMinutes, forKey: "lifeSleepMinutes")
+        }
+    }
+    /// アプリを閉じている間も鈴の時間を進める（既定は止める）
+    @Published var lifeAdvanceWhileClosed: Bool { didSet { d.set(lifeAdvanceWhileClosed, forKey: "lifeAdvanceWhileClosed") } }
+
+    var lifeCycle: LifeCycleConfig { LifeCycleConfig(cycleMinutes: lifeCycleMinutes, sleepMinutes: lifeSleepMinutes).validated }
+
+    /// 長さの選択肢（30・60・120 分なら睡眠は 1/6 にそろえる）
+    func setLifePreset(_ minutes: Double) {
+        lifeCycleMinutes = minutes
+        lifeSleepMinutes = (minutes / 6).rounded()
+    }
+
+    /// 生活の保存データ（仮想時刻・状態・家具と食べ物）
+    var lifeData: Data? {
+        get { d.data(forKey: "lifeData") }
+        set { d.set(newValue, forKey: "lifeData") }
+    }
+
     /// 鈴をデスクトップに表示して動かすか（コントロールパネルの起動/停止）
     @Published var mascotRunning: Bool { didSet { d.set(mascotRunning, forKey: "mascotRunning") } }
     @Published var showControlPanelOnLaunch: Bool { didSet { d.set(showControlPanelOnLaunch, forKey: "showControlPanelOnLaunch") } }
@@ -87,11 +124,15 @@ final class AppSettings: ObservableObject {
         allowBallPlay = true
         allowMirroring = false
         allowPlaceholders = false
+        lifeEnabled = true
+        setLifePreset(60)
+        lifeAdvanceWhileClosed = false
     }
 
     init() {
         d.register(defaults: ["scale": 1.0, "opacity": 1.0, "alwaysOnTop": true, "moveSpeed": 1.0, "frameRate": 0, "interactWithWindows": true, "paused": false, "allowBallPlay": true,
                               "allowMirroring": false, "allowPlaceholders": false,
+                              "lifeEnabled": true, "lifeCycleMinutes": 60.0, "lifeSleepMinutes": 10.0, "lifeAdvanceWhileClosed": false,
                               "mascotRunning": true, "showControlPanelOnLaunch": true, "language": "ja"])
         scale = Self.clampScale(d.double(forKey: "scale"))
         opacity = d.double(forKey: "opacity")
@@ -103,6 +144,10 @@ final class AppSettings: ObservableObject {
         allowBallPlay = d.bool(forKey: "allowBallPlay")
         allowMirroring = d.bool(forKey: "allowMirroring")
         allowPlaceholders = d.bool(forKey: "allowPlaceholders")
+        lifeEnabled = d.bool(forKey: "lifeEnabled")
+        lifeCycleMinutes = d.double(forKey: "lifeCycleMinutes")
+        lifeSleepMinutes = d.double(forKey: "lifeSleepMinutes")
+        lifeAdvanceWhileClosed = d.bool(forKey: "lifeAdvanceWhileClosed")
         mascotRunning = d.bool(forKey: "mascotRunning")
         showControlPanelOnLaunch = d.bool(forKey: "showControlPanelOnLaunch")
         language = AppLanguage(rawValue: d.string(forKey: "language") ?? "ja") ?? .ja
@@ -169,6 +214,7 @@ struct SettingsView: View {
                     Text(String(format: "×%.1f", settings.moveSpeed)).monospacedDigit().frame(width: 44, alignment: .trailing)
                 }
             }
+            LifeSettingsSection(settings: settings, status: status)
             Section {
                 Toggle(L.pick("左向きに右向き画像を反転して使う（仮）", "Mirror the right-facing image for the left (temporary)"), isOn: $settings.allowMirroring)
                 Toggle(L.pick("素材が未完成の行動も試す（立ち姿＋吹き出しで代用）", "Try behaviors with unfinished assets (standing pose + bubble)"), isOn: $settings.allowPlaceholders)
@@ -255,6 +301,49 @@ struct ScaleSlider: View {
         }
         .contextMenu {
             Button(L.pick("標準の大きさに戻す", "Reset to standard size")) { settings.scale = 1.0 }
+        }
+    }
+}
+
+/// 設定画面の「生活」の欄
+struct LifeSettingsSection: View {
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var status: MascotStatus
+
+    var body: some View {
+        let L = settings.language
+        let isPreset = LifeCycleConfig.presetMinutes.contains(settings.lifeCycleMinutes)
+            && settings.lifeSleepMinutes == (settings.lifeCycleMinutes / 6).rounded()
+        Section {
+            Toggle(L.pick("生活リズムに従って過ごす（食事・お昼寝・夜の睡眠）", "Follow a daily routine (meals, naps, sleeping at night)"), isOn: $settings.lifeEnabled)
+            Picker(L.pick("鈴の 1 日の長さ", "Length of Suzu's day"), selection: Binding(
+                get: { isPreset ? settings.lifeCycleMinutes : -1 },
+                set: { v in if v > 0 { settings.setLifePreset(v) } else if isPreset { settings.lifeSleepMinutes = settings.lifeSleepMinutes + 1 } })) {
+                ForEach(LifeCycleConfig.presetMinutes, id: \.self) { m in
+                    Text(L.pick("現実の \(Int(m)) 分（睡眠 \(Int((m / 6).rounded())) 分）", "\(Int(m)) real minutes (sleep \(Int((m / 6).rounded())) min)")).tag(m)
+                }
+                Text(L.pick("カスタム", "Custom")).tag(-1.0)
+            }
+            .disabled(!settings.lifeEnabled)
+            if !isPreset {
+                Stepper(value: $settings.lifeCycleMinutes, in: LifeCycleConfig.cycleRange, step: 5) {
+                    Text(L.pick("1 日の長さ：\(Int(settings.lifeCycleMinutes)) 分", "Day length: \(Int(settings.lifeCycleMinutes)) min")).monospacedDigit()
+                }
+                Stepper(value: $settings.lifeSleepMinutes, in: 1...max(1, (settings.lifeCycleMinutes * 0.5).rounded(.down)), step: 1) {
+                    Text(L.pick("そのうち夜の睡眠：\(Int(settings.lifeSleepMinutes)) 分", "Night sleep: \(Int(settings.lifeSleepMinutes)) min")).monospacedDigit()
+                }
+            }
+            Toggle(L.pick("アプリを閉じている間も鈴の時間を進める", "Keep Suzu's time running while the app is closed"), isOn: $settings.lifeAdvanceWhileClosed)
+                .disabled(!settings.lifeEnabled)
+            if settings.lifeEnabled && status.running {
+                LabeledContent(L.pick("鈴の時刻", "Suzu's time"), value: status.lifeTimeText)
+            }
+        } header: {
+            Text(L.pick("生活", "Daily life"))
+        } footer: {
+            Text(L.pick("起きている間（6:00〜22:00）と夜の睡眠（22:00〜6:00）に分けて時間が進みます。机・椅子・食べ物はメニューやコントロールパネルから置けます。",
+                        "Time runs in two parts: awake (6:00–22:00) and night sleep (22:00–6:00). Place a desk, chair and food from the menu or the Control Panel."))
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

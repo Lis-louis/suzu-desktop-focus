@@ -10,7 +10,7 @@ final class SpriteStore {
     init() throws {
         directory = try Self.locate()
         manifest = try SpriteManifest.load(from: directory.appendingPathComponent("manifest.json"))
-        for name in Set(manifest.entries.flatMap(\.frames)) {
+        for name in manifest.allFrames {
             let url = directory.appendingPathComponent("\(name).png")
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
@@ -25,7 +25,8 @@ final class SpriteStore {
 
     /// 全スプライト中の最大の幅/高さ比（ウィンドウ幅の決定用）
     var maxAspect: CGFloat {
-        images.values.map { CGFloat($0.width) / CGFloat($0.height) }.max() ?? 0.5
+        let poseFrames = Set(manifest.entries.flatMap(\.frames))
+        return images.filter { poseFrames.contains($0.key) }.values.map { CGFloat($0.width) / CGFloat($0.height) }.max() ?? 0.5
     }
 
     private static func locate() throws -> URL {

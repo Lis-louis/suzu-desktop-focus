@@ -17,7 +17,38 @@ public final class MascotSimulation {
         public var paused = false
         /// ボール遊びをする（ときどき自分でボールを出して遊ぶ）
         public var allowBallPlay = true
+        /// 生活リズム（食事・睡眠・昼寝など）に従って過ごす（アプリの設定では既定でオン）
+        public var lifeEnabled = false
+        /// 昼寝の長さ（現実の秒）
+        public var napDuration: ClosedRange<Double> = 60...180
+        /// 夜中に起こされてから眠りに戻るまでの秒数
+        public var stayAwakeAfterWaking: Double = 25
         public init() {}
+    }
+
+    /// 食事の段階
+    public enum MealPhase: Equatable, Sendable { case approach, sitDown, eating, finished }
+
+    /// 生活の出来事（App 層が吹き出しを出すのに使う）
+    public enum LifeNotice: Equatable, Sendable {
+        case goingToSleep, wokeUp, napping, grooming
+        case preparing(ObjectKind)
+        case startedEating(ObjectKind)
+        case ate(ObjectKind, favorite: Bool)
+        case skippedMeal(LifeEvent)
+        case mealInterrupted
+        case foundFood(ObjectKind, favorite: Bool)
+    }
+
+    private struct MealSession {
+        var foodID: Int
+        var token: Int
+        var slot: LifeEvent?
+        var phase: MealPhase = .approach
+        var phaseLeft: Double = 0
+        var eatLeft: Double = 0
+        var biting = true
+        var seat: Seat
     }
 
     public enum Motion: Equatable, Sendable {
@@ -44,9 +75,21 @@ public final class MascotSimulation {
     public private(set) var motion: Motion = .falling(.zero)
     public private(set) var activity: Activity = .idle
     public private(set) var facing: Facing = .front
-    public private(set) var energy: Double = 0.8
+    /// 元気度（0〜1）。生活リズムがオンのときは生活状態の体力
+    public var energy: Double { config.lifeEnabled ? life.state.energyRatio : baseEnergy }
+    private var baseEnergy: Double = 0.8
     public private(set) var terrain: Terrain = .empty
+    /// 生活リズムがオフのときの時刻（オンのときは生活時計の時刻を使う）
     public var hourProvider: () -> Int = { Calendar.current.component(.hour, from: Date()) }
+    /// 生活（時計・状態・家具と食べ物）
+    public let life: LifeSystem
+    public var world: WorldObjects { life.world }
+    /// 食事中ならその段階
+    public var mealPhase: MealPhase? { meal?.phase }
+    /// 食べている食べ物
+    public var mealFoodID: Int? { meal?.foodID }
+    /// 夜の睡眠中
+    public private(set) var sleepingAtNight = false
     /// 今出ているボール（App 層が出し入れする）。step で一緒に動かす。
     public var ball: Ball?
     /// ボール遊びを始めたがボールがない（App 層がボールを出す合図）
@@ -74,11 +117,36 @@ public final class MascotSimulation {
     /// 跳び乗る先の窓と着地点
     private var jumpTarget: (floor: Floor, landX: CGFloat)?
     private var running = false
+    // 生活
+    private var meal: MealSession?
+    private var mealToken = 0
+    private var lifeCheckTimer: Double = 1
+    private var stayAwakeUntil: Double = -1
+    private var justAte = false
+    private var pendingDish: (kind: ObjectKind, slot: LifeEvent?)?
+    private var interactTarget: Int?
+    private var interactLooking = false
+    private var walkingNow = false
+    private var notices: [LifeNotice] = []
 
-    public init(config: Config = Config(), catalog: SpriteCatalog, seed: UInt64 = UInt64(Date().timeIntervalSince1970)) {
+    public init(config: Config = Config(), catalog: SpriteCatalog, seed: UInt64 = UInt64(Date().timeIntervalSince1970),
+                life: LifeSystem? = nil) {
         self.config = config
         self.catalog = catalog
         self.rng = SplitMix64(seed: seed)
+        self.life = life ?? LifeSystem(seed: seed)
+        self.life.world.bodyHeight = config.bodyHeight
+    }
+
+    /// たまった生活の出来事を取り出す
+    public func drainNotices() -> [LifeNotice] {
+        defer { notices.removeAll() }
+        return notices
+    }
+
+    private func notice(_ n: LifeNotice) {
+        notices.append(n)
+        if notices.count > 10 { notices.removeFirst() }
     }
 
     // MARK: - 外部入力
@@ -153,9 +221,20 @@ public final class MascotSimulation {
     /// クリック
     public func poke() {
         if activity == .dragged || activity == .falling { return }
-        if activity == .sleep || activity == .doze {
+        // 食事中にクリックされたら中断する（食べ物は残る）
+        if activity == .eat || activity == .prepareMeal {
+            if meal != nil { notice(.mealInterrupted) }
+            react(pose: .surprise, emote: .surprise, duration: 1.4)
+            return
+        }
+        if [.sleep, .doze, .nap].contains(activity) {
+            if config.lifeEnabled {
+                // 起こされた：夜ならしばらく起きていて、また眠る
+                if sleepingAtNight { stayAwakeUntil = clock + config.stayAwakeAfterWaking }
+                life.state.mood = max(0, life.state.mood - 3)
+            }
             react(pose: .surprise, emote: .surprise, duration: 1.6)
-            energy = min(1, energy + 0.15)
+            baseEnergy = min(1, baseEnergy + 0.15)
             return
         }
         let options: [(Pose, Emote)] = [(.joy, .joy), (.surprise, .surprise), (.joy, .heart), (.troubled, .question)]
@@ -175,13 +254,16 @@ public final class MascotSimulation {
     /// ボールが投げられた・出てきたことに気付いて、遊び始める
     public func noticeBall() {
         guard config.allowBallPlay, !config.paused, ball != nil, case .grounded = motion else { return }
-        if [.sleep, .playBall, .dragged, .falling].contains(activity) { return }
+        if [.sleep, .nap, .eat, .prepareMeal, .wakeUp, .playBall, .dragged, .falling].contains(activity) { return }
         setActivity(.playBall, duration: Double.random(in: 30...60, using: &rng))
         kickCooldown = 0.4
         showEmote(.joy, for: 1.5)
     }
 
     public func beginDrag() {
+        if meal != nil { notice(.mealInterrupted) }
+        if sleepingAtNight { stayAwakeUntil = clock + config.stayAwakeAfterWaking }
+        leaveActivity(for: .dragged)
         motion = .dragged
         activity = .dragged
         facing = .front
@@ -205,6 +287,8 @@ public final class MascotSimulation {
         clock += dt
         if let (e, t) = transientEmote { transientEmote = t - dt > 0 ? (e, t - dt) : nil }
         updateEnergy(dt)
+        if life.world.bodyHeight != config.bodyHeight { life.world.bodyHeight = config.bodyHeight }
+        life.world.step(dt)
         ball?.step(dt, terrain: terrain, gravity: config.gravity)
 
         switch motion {
@@ -258,6 +342,8 @@ public final class MascotSimulation {
     private func stepGrounded(on floor: Floor, _ dt: Double) {
         if activity == .falling || activity == .dragged { setActivity(.idle, duration: 1) }
         timeLeft -= dt
+        walkingNow = false
+        if checkLifeInterrupt(on: floor, dt) { return }
 
         switch activity {
         case .walk, .goToEdge, .jumpDown, .climb, .hang, .crossScreen, .jumpUp:
@@ -284,6 +370,22 @@ public final class MascotSimulation {
             else if activity == .walk && timeLeft <= 0 { finishActivity() }
         case .playBall:
             stepPlayBall(on: floor, dt)
+        case .eat:
+            stepEat(on: floor, dt)
+        case .prepareMeal:
+            if timeLeft <= 0 { serveDish(on: floor) }
+        case .interact:
+            stepInteract(on: floor, dt)
+        case .sleep where sleepingAtNight:
+            // 朝になったら起きる（生活リズムをオフにしたときも起きる）
+            if !config.lifeEnabled || !life.schedule.isBedtime(minute: life.minute) {
+                life.markDone(.wakeUp)
+                setActivity(.wakeUp, duration: 3)
+                facing = .front
+                notice(.wokeUp)
+            }
+        case .nap:
+            if timeLeft <= 0 { setActivity(.wakeUp, duration: 2.5); facing = .front }
         case .lookAround:
             lookTimer -= dt
             if lookTimer <= 0 {
@@ -455,12 +557,20 @@ public final class MascotSimulation {
         if activity == .playBall, let ps = planner.spec(.playBall) { planner.cooldownUntil[.playBall] = clock + ps.cooldown }
         if config.paused { setActivity(.idle, duration: 3); return }
         guard case .grounded(let f) = motion else { return }
+        if config.lifeEnabled, let intent = decideLife(on: f), begin(intent, on: f) { return }
+        justAte = false
         let onWindow: Bool = { if case .window = f.owner { return true } else { return false } }()
         let canCross = neighborSides(of: f).isEmpty == false
-        let ctx = BehaviorContext(energy: energy, hour: hourProvider(), onWindow: onWindow,
+        var ctx = BehaviorContext(energy: energy, hour: config.lifeEnabled ? life.clock.hour : hourProvider(), onWindow: onWindow,
                                   canCrossScreen: canCross, canPlayBall: config.allowBallPlay,
                                   canJumpUp: !jumpUpCandidates(from: f).isEmpty, last: lastActivity) { [catalog, config] s in
             config.allowPlaceholders || catalog.has(s.pose)
+        }
+        if config.lifeEnabled {
+            ctx.life = true
+            ctx.mood = life.state.mood / 100
+            ctx.curiosity = life.state.curiosity / 100
+            ctx.hasObjects = !interactCandidates(from: f).isEmpty
         }
         let (a, d) = planner.choose(in: ctx, now: clock, rng: &rng)
         setActivity(a, duration: d)
@@ -514,7 +624,18 @@ public final class MascotSimulation {
             targetX = nil
             kickCooldown = 0.6
             showEmote(.joy, for: 1.5)
-        case .idle, .sit, .sleep, .doze, .stretch, .joy:
+        case .interact:
+            // 置いてある物（食べ物を優先）を 1 つ選んで、隣まで見に行く
+            targetX = nil
+            let cands = interactCandidates(from: f)
+            let foods = cands.filter(\.kind.isFood)
+            guard let o = (foods.isEmpty ? cands : foods).randomElement(using: &rng) else { break }
+            let w = o.kind.size(bodyHeight: config.bodyHeight).width
+            let side: CGFloat = position.x <= o.position.x ? -1 : 1
+            targetX = min(max(o.position.x + side * (w / 2 + config.bodyWidth * 0.5), range.lowerBound + margin), range.upperBound - margin)
+            interactTarget = o.id
+            interactLooking = false
+        case .idle, .sit, .sleep, .doze, .stretch, .joy, .rest:
             facing = .front
         default:
             targetX = nil
@@ -546,12 +667,14 @@ public final class MascotSimulation {
     }
 
     private func setActivity(_ a: Activity, duration: Double) {
+        leaveActivity(for: a)
         activity = a
         timeLeft = duration
         if ![.walk, .goToEdge, .jumpDown, .climb, .hang, .crossScreen, .jumpUp].contains(a) { targetX = nil }
     }
 
     private func startFalling(_ v: CGVector) {
+        leaveActivity(for: .falling)
         motion = .falling(v)
         activity = .falling
         targetX = nil
@@ -583,12 +706,22 @@ public final class MascotSimulation {
     }
 
     private func updateEnergy(_ dt: Double) {
+        if config.lifeEnabled {
+            let kind: LifeActivityKind
+            switch motion {
+            case .grounded: kind = activity == .eat && meal?.phase == .approach ? .light : activity.lifeKind
+            case .climbing, .hanging: kind = .active
+            default: kind = .light
+            }
+            life.advance(dt, kind: kind)
+            return
+        }
         switch activity {
         case .sleep:
-            energy = min(1, energy + dt / 120)
-            if energy >= 1 && timeLeft > 3 { timeLeft = 3 }
-        case .doze, .sit: energy = min(1, energy + dt / 900)
-        default: energy = max(0, energy - dt / 2700)
+            baseEnergy = min(1, baseEnergy + dt / 120)
+            if baseEnergy >= 1 && timeLeft > 3 { timeLeft = 3 }
+        case .doze, .sit: baseEnergy = min(1, baseEnergy + dt / 900)
+        default: baseEnergy = max(0, baseEnergy - dt / 2700)
         }
     }
 
@@ -612,6 +745,20 @@ public final class MascotSimulation {
             case .joy: pose = .joy; emote = .joy
             case .react: pose = reactionPose; emote = reactionEmote
             case .playBall: pose = running ? .walk : .stand
+            case .eat:
+                switch meal?.phase {
+                case .approach?: pose = walkingNow ? .walk : .stand
+                case .sitDown?: pose = .sit
+                case .eating?: pose = meal!.biting ? .eat : .chew; emote = meal!.biting ? .none : .munch
+                case .finished?: pose = .eatFinished
+                case nil: pose = .stand
+                }
+            case .prepareMeal: pose = .prepareMeal; emote = .joy
+            case .nap: pose = .nap; emote = .sleepy
+            case .wakeUp: pose = .wakeUp; emote = .yawn
+            case .groom: pose = .groom; emote = .sparkle
+            case .rest: pose = .rest
+            case .interact: pose = interactLooking ? .interested : (walkingNow ? .walk : .stand)
             default: pose = .stand
             }
         }
@@ -626,5 +773,268 @@ public final class MascotSimulation {
         guard case .grounded(let f) = motion else { return }
         setActivity(a, duration: duration)
         prepare(a, on: f)
+    }
+}
+
+// MARK: - 生活（食事・睡眠・昼寝・物との関わり）
+
+extension MascotSimulation {
+    /// 置かれた・動かされた食べ物に気付く（App 層がユーザーの操作のあとに呼ぶ）
+    public func noticeFood(_ id: Int) {
+        guard config.lifeEnabled, !config.paused, case .grounded = motion,
+              activity.isInterruptibleByLife || activity == .react,
+              let o = world.object(id), let info = o.kind.food, o.isEdible else { return }
+        life.state.curiosity = min(100, life.state.curiosity + 8)
+        let dx = o.position.x - position.x
+        let look: Facing = abs(dx) < config.bodyWidth ? .front : (dx > 0 ? .right : .left)
+        react(pose: .interested, emote: info.isFavorite ? .heart : .surprise, duration: 1.5)
+        if catalog.has(.stand, facing: look) { facing = look }
+        notice(.foundFood(o.kind, favorite: info.isFavorite))
+        lifeCheckTimer = 0
+    }
+
+    /// 生活の用事を今すぐ始める（テスト・デバッグ用）。始められなければ false。
+    @discardableResult
+    public func beginLife(_ intent: LifeIntent) -> Bool {
+        guard case .grounded(let f) = motion else { return false }
+        return begin(intent, on: f)
+    }
+
+    /// 今の状況で生活の判断をする（テスト用にも公開）
+    public func currentLifeIntent() -> LifeIntent? {
+        guard case .grounded(let f) = motion else { return nil }
+        return decideLife(on: f)
+    }
+
+    // MARK: 判断
+
+    func decideLife(on f: Floor) -> LifeIntent? {
+        let ctx = LifeContext(minute: life.minute, state: life.state, schedule: life.schedule, done: life.done,
+                              napsToday: life.napsToday, foods: reachableFoods(from: f),
+                              stayAwake: clock < stayAwakeUntil, justAte: justAte)
+        return life.planner.decide(ctx, rng: &rng)
+    }
+
+    /// 1 秒ごと：急ぎの用事（就寝・食事）があれば、今の行動を切り上げる
+    func checkLifeInterrupt(on f: Floor, _ dt: Double) -> Bool {
+        guard config.lifeEnabled, !config.paused else { return false }
+        lifeCheckTimer -= dt
+        guard lifeCheckTimer <= 0 else { return false }
+        lifeCheckTimer = 1
+        guard activity.isInterruptibleByLife, let intent = decideLife(on: f), intent.isUrgent else { return false }
+        lastActivity = activity
+        return begin(intent, on: f)
+    }
+
+    /// 用事を始める。始めなかった（食事を見送った など）ときは false。
+    func begin(_ intent: LifeIntent, on f: Floor) -> Bool {
+        let onWindow: Bool = { if case .window = f.owner { return true } else { return false } }()
+        switch intent {
+        case .sleepNight:
+            setActivity(.sleep, duration: .greatestFiniteMagnitude)
+            sleepingAtNight = true
+            facing = .front
+            notice(.goingToSleep)
+        case .groom:
+            life.markDone(.groom)
+            setActivity(.groom, duration: Double.random(in: 8...12, using: &rng))
+            facing = .front
+            notice(.grooming)
+        case .eat(let id, let slot):
+            // 食べ物は画面の床か机の上にあるので、窓の上にいたら先に降りる
+            if onWindow { return startJumpDown(on: f) }
+            return beginEat(foodID: id, slot: slot, on: f)
+        case .prepareMeal(let kind, let slot):
+            if onWindow { return startJumpDown(on: f) }
+            setActivity(.prepareMeal, duration: 3)
+            pendingDish = (kind, slot)
+            facing = .front
+            notice(.preparing(kind))
+        case .skipMeal(let slot):
+            life.markDone(slot)
+            notice(.skippedMeal(slot))
+            return false
+        case .nap:
+            life.countNap()
+            setActivity(.nap, duration: Double.random(in: config.napDuration, using: &rng))
+            facing = .front
+            notice(.napping)
+        case .rest:
+            justAte = false
+            let d = planner.spec(.rest)?.duration ?? 20...40
+            setActivity(.rest, duration: Double.random(in: d, using: &rng))
+            facing = .front
+        }
+        return true
+    }
+
+    private func startJumpDown(on f: Floor) -> Bool {
+        setActivity(.jumpDown, duration: 30)
+        prepare(.jumpDown, on: f)
+        return true
+    }
+
+    // MARK: 食事
+
+    func beginEat(foodID: Int, slot: LifeEvent?, on f: Floor) -> Bool {
+        guard let food = world.object(foodID), let info = food.kind.food else { return false }
+        mealToken += 1
+        guard world.reserve(foodID, token: mealToken) else { return false }
+        var seat = world.seat(for: food, from: position.x, bodyWidth: config.bodyWidth)
+        let range = reachableRange(from: f)
+        let margin = config.bodyWidth / 2
+        seat.x = min(max(seat.x, range.lowerBound + margin), max(range.lowerBound + margin, range.upperBound - margin))
+        setActivity(.eat, duration: 120)   // 歩いて行くのにかかる時間の上限
+        meal = MealSession(foodID: foodID, token: mealToken, slot: slot, seat: seat)
+        if info.isFavorite { showEmote(.heart, for: 1.5) }
+        notice(.startedEating(food.kind))
+        return true
+    }
+
+    func stepEat(on f: Floor, _ dt: Double) {
+        guard var m = meal else { finishActivity(); return }
+        // 食べ物を動かされた・消された（予約が外れた）ら中断
+        guard world.isReserved(m.foodID, by: m.token), let food = world.object(m.foodID), let info = food.kind.food else {
+            abortMeal(emote: .question)
+            return
+        }
+        switch m.phase {
+        case .approach:
+            let arrived = walkStep(toward: m.seat.x, on: f, dt, speed: 1.2)
+            if arrived {
+                // 行き止まりで届かなかった
+                guard abs(m.seat.x - position.x) <= config.bodyWidth, abs(m.seat.floorY - position.y) < 2 else {
+                    abortMeal(emote: .question); return
+                }
+                m.phase = .sitDown
+                m.phaseLeft = 0.8
+                facing = .front
+            } else if timeLeft <= 0 {
+                abortMeal(emote: .dots); return
+            }
+        case .sitDown:
+            m.phaseLeft -= dt
+            if m.phaseLeft <= 0 {
+                m.phase = .eating
+                m.eatLeft = info.eatDuration
+                m.biting = true
+                m.phaseLeft = 1.0
+            }
+        case .eating:
+            m.eatLeft -= dt
+            m.phaseLeft -= dt
+            if m.phaseLeft <= 0 { m.biting.toggle(); m.phaseLeft = m.biting ? 1.0 : 1.4 }
+            if m.eatLeft <= 0 {
+                guard let eaten = world.consumeServing(m.foodID, token: m.token) else { abortMeal(emote: .question); return }
+                life.state.eat(eaten, rates: life.rates)
+                if let slot = m.slot { life.markDone(slot) }
+                justAte = true
+                m.phase = .finished
+                m.phaseLeft = 2.5
+                showEmote(eaten.isFavorite ? .heart : .yummy, for: 2.5)
+                notice(.ate(food.kind, favorite: eaten.isFavorite))
+            }
+        case .finished:
+            m.phaseLeft -= dt
+            if m.phaseLeft <= 0 {
+                meal = nil
+                finishActivity()
+                return
+            }
+        }
+        meal = m
+    }
+
+    private func abortMeal(emote: Emote) {
+        if let m = meal { world.release(token: m.token) }
+        meal = nil
+        setActivity(.idle, duration: 2)
+        showEmote(emote, for: 1.5)
+    }
+
+    /// 用意した料理を置いて、食べ始める
+    func serveDish(on f: Floor) {
+        guard let dish = pendingDish else { finishActivity(); return }
+        pendingDish = nil
+        let p = world.placeForNewFood(near: position, facing: facing, bodyWidth: config.bodyWidth, reachable: reachableRange(from: f))
+        let id = world.add(dish.kind, at: p, terrain: terrain, preparedBySuzu: true)
+        if !beginEat(foodID: id, slot: dish.slot, on: f) { finishActivity() }
+    }
+
+    /// 歩いて行ける食べ物（予約されていないもの）
+    func reachableFoods(from f: Floor) -> [(id: Int, info: FoodInfo, distance: CGFloat)] {
+        let range = reachableRange(from: f)
+        return world.edibleFoods.compactMap { o in
+            guard !world.isReserved(o.id), let info = o.kind.food else { return nil }
+            let seat = world.seat(for: o, from: position.x, bodyWidth: config.bodyWidth)
+            // 窓の上にいるときは、降りれば届く画面の床の物も候補にする
+            let onWindow: Bool = { if case .window = f.owner { return true } else { return false } }()
+            if !onWindow {
+                guard abs(seat.floorY - f.y) < 2, seat.x >= range.lowerBound - 1, seat.x <= range.upperBound + 1 else { return nil }
+            } else if terrain.screen(columnContaining: CGPoint(x: seat.x, y: seat.floorY)) != terrain.screen(columnContaining: position) {
+                return nil
+            }
+            return (o.id, info, abs(seat.x - position.x))
+        }
+    }
+
+    // MARK: 物を見に行く
+
+    func interactCandidates(from f: Floor) -> [WorldObject] {
+        let range = reachableRange(from: f)
+        return world.objects.filter { o in
+            !o.consumed && !world.isReserved(o.id) && range.contains(o.position.x)
+                && abs((world.desk(under: o)?.position.y ?? o.position.y) - f.y) < 2
+        }
+    }
+
+    func stepInteract(on f: Floor, _ dt: Double) {
+        if interactLooking {
+            if timeLeft <= 0 { finishActivity() }
+            return
+        }
+        guard let tx = targetX, let id = interactTarget, let o = world.object(id) else { finishActivity(); return }
+        if walkStep(toward: tx, on: f, dt) {
+            interactLooking = true
+            targetX = nil
+            timeLeft = Double.random(in: 3...5, using: &rng)
+            let dx = o.position.x - position.x
+            facing = abs(dx) < config.bodyWidth * 0.3 ? .front : (dx > 0 ? .right : .left)
+            if !catalog.has(.stand, facing: facing) && !catalog.has(.interested, facing: facing) { facing = .front }
+            life.state.curiosity = max(0, life.state.curiosity - 15)
+            showEmote(o.kind.food?.isFavorite == true ? .heart : .question, for: 2)
+        } else if timeLeft <= 0 {
+            finishActivity()
+        }
+    }
+
+    // MARK: 共通
+
+    /// tx へ向かって 1 コマ歩く。着いた（またはそれ以上進めない）ら true。
+    func walkStep(toward tx: CGFloat, on floor: Floor, _ dt: Double, speed: CGFloat = 1) -> Bool {
+        if abs(tx - position.x) < 0.5 { position.x = tx; return true }
+        let dir: CGFloat = tx > position.x ? 1 : -1
+        facing = dir > 0 ? .right : .left
+        let stepLen = min(config.walkSpeed * speed * CGFloat(dt), abs(tx - position.x))
+        let nx = position.x + dir * stepLen
+        walkDistance += stepLen
+        if !floor.contains(x: nx) {
+            if let next = terrain.floor(at: nx, y: floor.y) { motion = .grounded(next) }
+            else { position.x = min(max(nx, floor.minX), floor.maxX); return true }
+        }
+        position.x = nx
+        walkingNow = true
+        return abs(tx - position.x) < 0.5
+    }
+
+    /// 行動が変わるときの後片付け（食事の予約を外す など）
+    func leaveActivity(for next: Activity) {
+        if next != .eat, let m = meal {
+            world.release(token: m.token)
+            meal = nil
+        }
+        if next != .sleep { sleepingAtNight = false }
+        if next != .prepareMeal { pendingDish = nil }
+        if next != .interact { interactTarget = nil; interactLooking = false }
     }
 }

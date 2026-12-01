@@ -9,8 +9,32 @@ public enum Activity
     PlayBall,
     // 上にある窓（ウィンドウの上端）へ跳び乗る
     JumpUp,
+    // 生活の行動：座って休む・置いてある物を見に行く（ふだんの抽選でも選ばれる）
+    Rest, Interact,
+    // 生活の行動：生活の判断（LifePlanner）が始める
+    Eat, PrepareMeal, Nap, WakeUp, Groom,
     // 外部要因（自律選択されない）
     React, Dragged, Falling,
+}
+
+public static class ActivityExtensions
+{
+    /// <summary>生活の用事のために切り上げてよい行動</summary>
+    public static bool IsInterruptibleByLife(this Activity a) => a is Activity.Idle or Activity.Walk or Activity.LookAround
+        or Activity.TurnAway or Activity.Doze or Activity.Sit or Activity.Stretch or Activity.Joy or Activity.GoToEdge
+        or Activity.Rest or Activity.Interact;
+
+    /// <summary>生活状態の変わり方</summary>
+    public static LifeActivityKind LifeKind(this Activity a) => a switch
+    {
+        Activity.Walk or Activity.GoToEdge or Activity.JumpDown or Activity.Climb or Activity.Hang or Activity.CrossScreen
+            or Activity.PlayBall or Activity.JumpUp or Activity.Interact => LifeActivityKind.Active,
+        Activity.Sit or Activity.Rest => LifeActivityKind.Resting,
+        Activity.Eat => LifeActivityKind.Eating,
+        Activity.Sleep => LifeActivityKind.Sleeping,
+        Activity.Nap or Activity.Doze => LifeActivityKind.Napping,
+        _ => LifeActivityKind.Light,
+    };
 }
 
 public enum Placement { Anywhere, ScreenFloor, WindowTop }
@@ -24,7 +48,9 @@ public readonly record struct BehaviorSpec(
     double MinDuration,
     double MaxDuration,
     double Cooldown,
-    Placement Placement)
+    Placement Placement,
+    // NeedsAsset: 画像素材がないと選ばない（生活の行動は近いポーズで代用できるので false）
+    bool NeedsAsset = true)
 {
     public static readonly BehaviorSpec[] Defaults =
     [
@@ -47,6 +73,9 @@ public readonly record struct BehaviorSpec(
         new(Activity.PlayBall,   Pose.Walk,    7,  25, 50,     150, Placement.Anywhere),
         // 窓へ跳び乗る（跳び乗れる窓があるときだけ）
         new(Activity.JumpUp,     Pose.Walk,    8,  30, 30,     25,  Placement.Anywhere),
+        // 生活の行動（生活リズムがオンのときだけ。重みは状態で決まる）
+        new(Activity.Rest,       Pose.Rest,    0,  20, 45,     40,  Placement.Anywhere, NeedsAsset: false),
+        new(Activity.Interact,   Pose.Interested, 0, 25, 25,   30,  Placement.Anywhere, NeedsAsset: false),
     ];
 }
 
@@ -54,8 +83,13 @@ public readonly record struct BehaviorSpec(
 /// <param name="CanCrossScreen">今いる画面の左右どちらかに、歩いて行ける隣の画面がある</param>
 /// <param name="CanPlayBall">ボール遊びをしてよい（設定でオン）</param>
 /// <param name="CanJumpUp">跳び乗れる窓が近くにある</param>
+/// <param name="Life">生活リズムがオン（夜の睡眠は予定で決まるので、抽選では眠らない）</param>
+/// <param name="Mood">機嫌（0〜1）</param>
+/// <param name="Curiosity">好奇心（0〜1）</param>
+/// <param name="HasObjects">見に行ける物（家具・食べ物）がある</param>
 public sealed record BehaviorContext(double Energy, int Hour, bool OnWindow, Activity? Last, Func<BehaviorSpec, bool> Available,
-                                     bool CanCrossScreen = false, bool CanPlayBall = false, bool CanJumpUp = false);
+                                     bool CanCrossScreen = false, bool CanPlayBall = false, bool CanJumpUp = false,
+                                     bool Life = false, double Mood = 0.65, double Curiosity = 0.5, bool HasObjects = false);
 
 /// <summary>重み付き抽選＋状況補正＋クールダウンで、完全なランダムにならない行動選択を行う。</summary>
 public sealed class BehaviorPlanner
@@ -69,13 +103,15 @@ public sealed class BehaviorPlanner
 
     public double Weight(BehaviorSpec s, BehaviorContext ctx, double now)
     {
-        if (!ctx.Available(s)) return 0;
+        if (s.NeedsAsset && !ctx.Available(s)) return 0;
         if (CooldownUntil.TryGetValue(s.Activity, out var until) && until > now) return 0;
         if (s.Placement == Placement.ScreenFloor && ctx.OnWindow) return 0;
         if (s.Placement == Placement.WindowTop && !ctx.OnWindow) return 0;
         if (s.Activity == Activity.CrossScreen && !ctx.CanCrossScreen) return 0;
         if (s.Activity == Activity.PlayBall && !ctx.CanPlayBall) return 0;
         if (s.Activity == Activity.JumpUp && !ctx.CanJumpUp) return 0;
+        if (s.Activity is Activity.Rest or Activity.Interact && !ctx.Life) return 0;
+        if (s.Activity == Activity.Interact && !ctx.HasObjects) return 0;
 
         double tired = 1 - ctx.Energy;
         bool night = ctx.Hour < 6 || ctx.Hour >= 23;
@@ -97,6 +133,19 @@ public sealed class BehaviorPlanner
             case Activity.Joy: w *= 0.5 + ctx.Energy; break;
             // 元気なときほど遊ぶ。夜はあまり遊ばない
             case Activity.PlayBall: w *= ctx.Energy * ctx.Energy * 2 * (night ? 0.3 : 1); break;
+        }
+        // 生活リズムがオンのとき：眠るのは予定（夜）と昼寝だけ。夜の自由時間はのんびり、好奇心が強いと動き回る
+        if (ctx.Life)
+        {
+            bool evening = ctx.Hour is >= 20 and < 22;
+            switch (s.Activity)
+            {
+                case Activity.Sleep: return 0;
+                case Activity.Rest: w += 4 + 20 * tired * tired + 10 * (1 - ctx.Mood); if (evening) w *= 1.5; break;
+                case Activity.Interact: w += 3 + 10 * ctx.Curiosity; break;
+                case Activity.Walk or Activity.LookAround or Activity.CrossScreen or Activity.JumpUp: w *= 0.7 + ctx.Curiosity * 0.6; break;
+                case Activity.Sit: if (evening) w *= 1.5; break;
+            }
         }
         // 同じ行動の連続や歩きっぱなしを避ける
         if (ctx.Last == s.Activity) w *= s.Activity == Activity.Idle ? 0.6 : 0.3;

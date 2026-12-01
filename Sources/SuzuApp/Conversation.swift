@@ -98,8 +98,11 @@ final class SpeechBubble {
     }
 
     var isVisible: Bool { panel.isVisible }
+    /// 生活のひとこと（ほかの知らせで上書きしてよい）を出している
+    var isLifeText = false
 
     func show(_ text: String, above anchor: NSRect, seconds: TimeInterval) {
+        isLifeText = false
         host.rootView = BubbleText(text: text)
         // 本文の大きさ＋余白（左右 12+4、上下 8+4）
         let textRect = (text as NSString).boundingRect(with: NSSize(width: 236, height: 1000),

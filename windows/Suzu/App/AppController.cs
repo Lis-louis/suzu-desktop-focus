@@ -20,6 +20,12 @@ internal sealed class AppController : ApplicationContext
     /// <summary>鈴が自分で出したボール（遊び終わったら自分で片付ける）</summary>
     private bool _ballBySuzu;
     private double _ballIdle;
+    /// <summary>家具・食べ物の表示</summary>
+    private readonly ObjectLayer _objects = new();
+    private Point _lastMascotOrigin = new(int.MinValue, int.MinValue);
+    /// <summary>吹き出しに出しているのが生活のひとこと（ほかの知らせで上書きしてよい）</summary>
+    private bool _lifeBubble;
+    private readonly ContextMenuStrip _objectMenu = new();
     private readonly SpeechBubble _bubble = new();
     private readonly NamedPipeBridge _bridge = new();
     private readonly MascotStatus _status = new();
@@ -68,13 +74,35 @@ internal sealed class AppController : ApplicationContext
             Paused = _settings.Paused,
             AllowPlaceholders = _settings.AllowPlaceholders,
             AllowBallPlay = _settings.AllowBallPlay,
+            LifeEnabled = _settings.LifeEnabled,
         };
-        _sim = new MascotSimulation(config, new SpriteCatalog(_sprites.Manifest, _settings.AllowMirroring));
+        // 生活（仮想時刻・状態・家具と食べ物）を前回の続きから
+        var life = new LifeSystem(_settings.LifeCycle);
+        if (AppSettings.LoadLifeData() is { } lifeJson)
+            life.Restore(lifeJson, DateTimeOffset.UtcNow, _settings.LifeAdvanceWhileClosed, _settings.LifeCycle);
+        _sim = new MascotSimulation(config, new SpriteCatalog(_sprites.Manifest, _settings.AllowMirroring), life: life);
         ApplyBodySize();
+        _sim.World.BodyHeight = _sim.Cfg.BodyHeight;
 
         _sensor.InteractWithWindows = _settings.InteractWithWindows;
         _sim.UpdateTerrain(_sensor.BuildTerrain());
+        _sim.World.Resnap(_sim.Terrain);
         _sim.Place(InitialPosition());
+        // 開発用：SUZU_DEBUG_LIFE_TIME=12:00 のように時刻を指定して起動すると、鈴の時刻をそこに合わせる（動作確認用）
+        if (ParseMinute(Environment.GetEnvironmentVariable("SUZU_DEBUG_LIFE_TIME")) is { } debugMinute) _sim.Life.SetTime(debugMinute);
+
+        _objects.KeepOnTop = _settings.AlwaysOnTop;
+        _objects.Alpha = OpacityByte;
+        _objects.ImageFor = (kind, height) => _sim.Catalog.ObjectFrames(kind) is { Count: > 0 } f ? _sprites.Scaled(f[0], height) : null;
+        _objects.Moved += (id, p) => _sim.World.Move(id, p);
+        _objects.Dropped += (id, p) =>
+        {
+            _sim.World.Drop(id, p, _sim.Terrain);
+            _objects.Invalidate();
+            RenderObjects(restackAll: true);
+            if (_sim.World.Get(id)?.Kind.IsFood() == true) _sim.NoticeFood(id);
+        };
+        _objects.MenuRequested += ShowObjectMenu;
         UpdateDpiForPosition();
 
         _window.Clicked += OnMascotClicked;
@@ -135,6 +163,13 @@ internal sealed class AppController : ApplicationContext
         {
             var t = new System.Windows.Forms.Timer { Interval = 1500 };
             t.Tick += (_, _) => { t.Stop(); t.Dispose(); SpawnBall(bySuzu: false); };
+            t.Start();
+        }
+        // 開発用：SUZU_DEBUG_LIFE=1 で起動すると、机・椅子・お寿司を出す（食事の動作確認用）
+        if (Environment.GetEnvironmentVariable("SUZU_DEBUG_LIFE") == "1")
+        {
+            var t = new System.Windows.Forms.Timer { Interval = 1500 };
+            t.Tick += (_, _) => { t.Stop(); t.Dispose(); PlaceObject(ObjectKind.Desk); PlaceObject(ObjectKind.Chair); PlaceObject(ObjectKind.Sushi); };
             t.Start();
         }
     }
@@ -233,9 +268,11 @@ internal sealed class AppController : ApplicationContext
     private void StopMascot()
     {
         _settings.SavedPosition = _sim.Position;
+        SaveLife();
         StopTimers();
         _bubble.Dismiss();
         HideBall();
+        _objects.HideAll();
         _window.Hide();
         _settings.MascotRunning = false;
         _status.Running = false;
@@ -250,9 +287,15 @@ internal sealed class AppController : ApplicationContext
     private void UpdateStatusText(bool force = false)
     {
         var text = L.ActivityText(_sim.Activity);
-        if (!force && _status.ActivityText == text && _status.BridgeConnected == _bridge.IsConnected) return;
+        var life = _sim.Life;
+        if (!force && _status.ActivityText == text && _status.BridgeConnected == _bridge.IsConnected
+            && _status.LifeTimeText == life.Clock.TimeText && _status.LifeState == life.State && _status.ObjectCount == life.World.Objects.Count) return;
         _status.ActivityText = text;
         _status.BridgeConnected = _bridge.IsConnected;
+        _status.LifeTimeText = life.Clock.TimeText;
+        _status.LifeDay = life.Clock.Day;
+        _status.LifeState = life.State.Copy();
+        _status.ObjectCount = life.World.Objects.Count;
         _status.NotifyChanged();
     }
 
@@ -383,7 +426,97 @@ internal sealed class AppController : ApplicationContext
         _sim.Step(dt);
         UpdateBall(dt);
         Render();
-        if (now - _lastSave > 30) { _settings.SavedPosition = _sim.Position; _lastSave = now; }
+        SpeakLifeNotices();
+        if (now - _lastSave > 30) { _settings.SavedPosition = _sim.Position; SaveLife(); _lastSave = now; }
+    }
+
+    // ---- 生活 ----
+
+    private void SaveLife() => AppSettings.SaveLifeData(_sim.Life.Encode(DateTimeOffset.UtcNow));
+
+    private static double? ParseMinute(string? text)
+    {
+        var parts = (text ?? "").Split(':');
+        if (parts.Length != 2 || !int.TryParse(parts[0], out int h) || !int.TryParse(parts[1], out int m)) return null;
+        return h is >= 0 and < 24 && m is >= 0 and < 60 ? h * 60 + m : null;
+    }
+
+    /// <summary>生活の出来事を吹き出しで知らせる（秘書の吹き出しが出ているときは邪魔しない）</summary>
+    private void SpeakLifeNotices()
+    {
+        foreach (var n in _sim.DrainNotices())
+        {
+            if (L.LifeNoticeText(n) is not { } text || (_bubble.IsShowing && !_lifeBubble)) continue;
+            ShowBubble(text, 3.5);
+            _lifeBubble = true;
+        }
+    }
+
+    /// <summary>家具・食べ物の表示を合わせ、鈴と重なる物の重なり順を整える</summary>
+    private void RenderObjects(bool restackAll = false)
+    {
+        bool created = _objects.Sync(_sim.World, BodyPx, _status.Running);
+        if (!_status.Running || _sim.World.Objects.Count == 0) return;
+        bool moved = _window.Origin != _lastMascotOrigin;
+        _lastMascotOrigin = _window.Origin;
+        if (created || restackAll || moved)
+            _objects.Restack(_sim.World, _window.Handle, new Rectangle(_window.Origin, new Size(_window.WindowWidth, _window.WindowHeight)), created || restackAll);
+    }
+
+    /// <summary>家具・食べ物を置く。食べ物は近くの机の上に、なければ鈴の近くの床に置く。</summary>
+    private void PlaceObject(ObjectKind kind)
+    {
+        if (!_status.Running) return;
+        double h = BodyPx;
+        var p = _sim.Position;
+        double dir = _sim.Facing == Facing.Left ? -1 : 1;
+        var target = new PointD(p.X + dir * h * (kind.IsFurniture() ? 0.9 : 0.6), p.Y + h);
+        if (kind.IsFood() && _sim.World.Desks.Where(d => Math.Abs(d.Y - p.Y) < 2).OrderBy(d => Math.Abs(d.X - p.X)).FirstOrDefault() is { } desk)
+        {
+            int n = _sim.World.EdibleFoods.Count(f => _sim.World.DeskUnder(f)?.Id == desk.Id);
+            target = new PointD(desk.X + (n % 3 - 1) * h * 0.28, _sim.World.DeskTop(desk) + 20 * _dpi);
+        }
+        if ((_sim.Terrain.ScreenInColumn(p) ?? _sim.Terrain.Screens.FirstOrDefault()) is { } s)
+        {
+            double half = kind.Size(h).Width / 2;
+            target = target with { X = Math.Clamp(target.X, s.VisibleFrame.MinX + half, Math.Max(s.VisibleFrame.MinX + half, s.VisibleFrame.MaxX - half)) };
+        }
+        int id = _sim.World.Add(kind, target, _sim.Terrain);
+        RenderObjects(restackAll: true);
+        if (kind.IsFood()) _sim.NoticeFood(id);
+        UpdateStatusText();
+    }
+
+    private void ClearObjects()
+    {
+        _sim.World.RemoveAll();
+        RenderObjects();
+        UpdateStatusText();
+    }
+
+    private void ShowObjectMenu(int id, Point at)
+    {
+        _objectMenu.Items.Clear();
+        _objectMenu.Font = Theme.UiFont(9.5f);
+        if (_sim.World.Get(id) is { } o) _objectMenu.Items.Add(new ToolStripMenuItem(L.ObjectName(o.Kind)) { Enabled = false });
+        _objectMenu.Items.Add(L.Pick("片付ける", "Remove"), null, (_, _) => { _sim.World.Remove(id); RenderObjects(); UpdateStatusText(); });
+        Native.SetForegroundWindow(_window.Handle);
+        _objectMenu.Show(at);
+    }
+
+    /// <summary>「家具・食べ物を置く」サブメニュー</summary>
+    private ToolStripMenuItem BuildObjectsMenu()
+    {
+        var menu = new ToolStripMenuItem(L.Pick("家具・食べ物を置く", "Place Furniture & Food")) { Enabled = _status.Running };
+        foreach (var k in new[] { ObjectKind.Desk, ObjectKind.Chair }.Concat(ObjectKindExtensions.Foods))
+        {
+            if (k == ObjectKind.Sushi) menu.DropDownItems.Add(new ToolStripSeparator());
+            var kind = k;
+            menu.DropDownItems.Add(L.ObjectName(kind), null, (_, _) => PlaceObject(kind));
+        }
+        menu.DropDownItems.Add(new ToolStripSeparator());
+        menu.DropDownItems.Add(L.Pick("全部片付ける", "Remove All"), null, (_, _) => ClearObjects());
+        return menu;
     }
 
     /// <summary>鈴のいるモニターのリフレッシュレートを調べ、描画の上限を決める</summary>
@@ -434,6 +567,7 @@ internal sealed class AppController : ApplicationContext
         var frame = resolved.Frames[index];
         _window.Render(_sprites, frame, resolved.Mirrored, snap.BobOffset, L.EmoteText(snap.Emote), BodyPx, _dpi, _sprites.MaxAspect);
         _window.PlaceFeet(snap.Position);
+        RenderObjects();
         RenderBall();
         if (_bubble.IsShowing) _bubble.Reposition(_window.SpriteRect(BodyPx, _dpi));
     }
@@ -446,6 +580,7 @@ internal sealed class AppController : ApplicationContext
         {
             case nameof(AppSettings.Scale):
                 ApplyBodySize();
+                _objects.Invalidate();
                 RefreshTerrain();
                 if (_status.Running) Render();
                 break;
@@ -454,11 +589,22 @@ internal sealed class AppController : ApplicationContext
                 _ballWindow.Alpha = OpacityByte;
                 _ballWindow.ForceRedraw();
                 _window.ForceRedraw();
+                _objects.Alpha = OpacityByte;
+                _objects.Invalidate();
                 if (_status.Running) Render();
                 break;
             case nameof(AppSettings.AlwaysOnTop):
                 _window.KeepOnTop = _settings.AlwaysOnTop;
                 _ballWindow.KeepOnTop = _settings.AlwaysOnTop;
+                _objects.KeepOnTop = _settings.AlwaysOnTop;
+                _objects.Invalidate();
+                break;
+            case nameof(AppSettings.LifeEnabled):
+                _sim.Cfg.LifeEnabled = _settings.LifeEnabled;
+                UpdateStatusText(force: true);
+                break;
+            case nameof(AppSettings.LifeCycleMinutes) or nameof(AppSettings.LifeSleepMinutes):
+                _sim.Life.SetConfig(_settings.LifeCycle);
                 break;
             case nameof(AppSettings.FrameRate):
                 UpdateRefreshRate();
@@ -497,7 +643,9 @@ internal sealed class AppController : ApplicationContext
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
-        if (_status.Running) RefreshTerrain();
+        if (!_status.Running) return;
+        RefreshTerrain();
+        _sim.World.Resnap(_sim.Terrain);
     }
 
     /// <summary>スリープ中・ロック中は計算を止めて CPU を使わない</summary>
@@ -554,6 +702,7 @@ internal sealed class AppController : ApplicationContext
     private void ShowBubble(string text, double seconds)
     {
         if (!_status.Running) return;
+        _lifeBubble = false;
         _bubble.ShowText(text, _window.SpriteRect(BodyPx, _dpi), seconds, _dpi);
     }
 
@@ -603,6 +752,7 @@ internal sealed class AppController : ApplicationContext
         _menu.Items.Add(L.Pick("鈴を呼ぶ", "Call Suzu"), null, (_, _) => Summon());
         _menu.Items.Add(new ToolStripMenuItem(_sim.Ball != null ? L.Pick("ボールをしまう", "Put the Ball Away") : L.Pick("ボールで遊ぶ", "Play with a Ball"),
                                               null, (_, _) => ToggleBall()) { Enabled = _status.Running });
+        if (_settings.LifeEnabled) _menu.Items.Add(BuildObjectsMenu());
         var pause = new ToolStripMenuItem(L.Pick("自律行動を一時停止", "Pause Autonomous Behavior"), null, (_, _) => _settings.Paused = !_settings.Paused)
         {
             Checked = _settings.Paused,
@@ -666,7 +816,8 @@ internal sealed class AppController : ApplicationContext
 
     private void OpenControlPanel()
     {
-        _controlPanel ??= new ControlPanelForm(_settings, _status, _updater, ToggleRunning, Summon, OpenConversation, OpenSettings, Quit, InstallUpdate, ToggleBall);
+        _controlPanel ??= new ControlPanelForm(_settings, _status, _updater, ToggleRunning, Summon, OpenConversation, OpenSettings, Quit, InstallUpdate, ToggleBall,
+                                               PlaceObject, ClearObjects);
         UpdateStatusText(force: true);
         BringUp(_controlPanel);
     }
@@ -752,6 +903,7 @@ internal sealed class AppController : ApplicationContext
     private void Quit()
     {
         _settings.SavedPosition = _sim.Position;
+        SaveLife();
         // ダウンロード済みの新しい版があれば、終了するときに入れ替える（次に起動したときには新しい版になる）
         if (_updater.State == UpdateState.Ready) _updater.Install(relaunch: false);
         ExitThread();
@@ -771,6 +923,8 @@ internal sealed class AppController : ApplicationContext
         _tray.Dispose();
         _bubble.Dispose();
         _ballWindow.Dispose();
+        _objects.Dispose();
+        _objectMenu.Dispose();
         _window.Dispose();
         _controlPanel?.Dispose();
         _settingsForm?.Dispose();
@@ -780,5 +934,9 @@ internal sealed class AppController : ApplicationContext
     }
 
     /// <summary>Windows のシャットダウン・サインアウト時にも位置を保存する</summary>
-    public void SaveOnExit() => _settings.SavedPosition = _sim.Position;
+    public void SaveOnExit()
+    {
+        _settings.SavedPosition = _sim.Position;
+        SaveLife();
+    }
 }

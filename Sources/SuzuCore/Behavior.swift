@@ -8,11 +8,33 @@ public enum Activity: String, CaseIterable, Sendable {
     case playBall
     // 上にある窓（ウィンドウの上端）へ跳び乗る
     case jumpUp
+    // 生活の行動：座って休む・置いてある物を見に行く（ふだんの抽選でも選ばれる）
+    case rest, interact
+    // 生活の行動：生活の判断（LifePlanner）が始める
+    case eat, prepareMeal, nap, wakeUp, groom
     // 外部要因（自律選択されない）
     case react, dragged, falling
 
     public static let autonomous: [Activity] = [.idle, .walk, .lookAround, .turnAway, .doze, .sit, .sleep,
-                                                .stretch, .joy, .goToEdge, .jumpDown, .climb, .hang, .crossScreen, .playBall, .jumpUp]
+                                                .stretch, .joy, .goToEdge, .jumpDown, .climb, .hang, .crossScreen, .playBall, .jumpUp,
+                                                .rest, .interact]
+
+    /// 生活の用事のために切り上げてよい行動
+    public var isInterruptibleByLife: Bool {
+        [.idle, .walk, .lookAround, .turnAway, .doze, .sit, .stretch, .joy, .goToEdge, .rest, .interact].contains(self)
+    }
+
+    /// 生活状態の変わり方
+    public var lifeKind: LifeActivityKind {
+        switch self {
+        case .walk, .goToEdge, .jumpDown, .climb, .hang, .crossScreen, .playBall, .jumpUp, .interact: .active
+        case .sit, .rest: .resting
+        case .eat: .eating
+        case .sleep: .sleeping
+        case .nap, .doze: .napping
+        default: .light
+        }
+    }
 }
 
 /// 行動の発生条件・確率・継続時間の定義。数値調整はここに集約する。
@@ -25,6 +47,8 @@ public struct BehaviorSpec: Sendable {
     public var duration: ClosedRange<Double>
     public var cooldown: Double
     public var placement: Placement
+    /// 画像素材がないと選ばない（生活の行動は近いポーズで代用できるので false）
+    public var needsAsset: Bool = true
 
     public static let defaults: [BehaviorSpec] = [
         .init(activity: .idle,       pose: .stand,   weight: 30, duration: 3...8,    cooldown: 0,   placement: .anywhere),
@@ -46,6 +70,9 @@ public struct BehaviorSpec: Sendable {
         .init(activity: .playBall,   pose: .walk,    weight: 7,  duration: 25...50,  cooldown: 150, placement: .anywhere),
         // 窓へ跳び乗る（跳び乗れる窓があるときだけ）
         .init(activity: .jumpUp,     pose: .walk,    weight: 8,  duration: 30...30,  cooldown: 25,  placement: .anywhere),
+        // 生活の行動（生活リズムがオンのときだけ。重みは状態で決まる）
+        .init(activity: .rest,       pose: .rest,    weight: 0,  duration: 20...45,  cooldown: 40,  placement: .anywhere, needsAsset: false),
+        .init(activity: .interact,   pose: .interested, weight: 0, duration: 25...25, cooldown: 30, placement: .anywhere, needsAsset: false),
     ]
 }
 
@@ -62,6 +89,13 @@ public struct BehaviorContext {
     public var canJumpUp: Bool
     public var last: Activity?
     public var available: (BehaviorSpec) -> Bool
+    /// 生活リズムがオン（夜の睡眠は予定で決まるので、抽選では眠らない）
+    public var life: Bool = false
+    /// 機嫌・好奇心（0〜1）
+    public var mood: Double = 0.65
+    public var curiosity: Double = 0.5
+    /// 見に行ける物（家具・食べ物）がある
+    public var hasObjects = false
 
     public init(energy: Double, hour: Int, onWindow: Bool, canCrossScreen: Bool = false, canPlayBall: Bool = false,
                 canJumpUp: Bool = false, last: Activity?, available: @escaping (BehaviorSpec) -> Bool) {
@@ -81,7 +115,7 @@ public struct BehaviorPlanner: Sendable {
     public func spec(_ a: Activity) -> BehaviorSpec? { specs.first { $0.activity == a } }
 
     public func weight(of s: BehaviorSpec, in ctx: BehaviorContext, now: Double) -> Double {
-        guard ctx.available(s) else { return 0 }
+        guard !s.needsAsset || ctx.available(s) else { return 0 }
         if let until = cooldownUntil[s.activity], until > now { return 0 }
         switch s.placement {
         case .screenFloor where ctx.onWindow: return 0
@@ -91,6 +125,8 @@ public struct BehaviorPlanner: Sendable {
         if s.activity == .crossScreen && !ctx.canCrossScreen { return 0 }
         if s.activity == .playBall && !ctx.canPlayBall { return 0 }
         if s.activity == .jumpUp && !ctx.canJumpUp { return 0 }
+        if (s.activity == .rest || s.activity == .interact) && !ctx.life { return 0 }
+        if s.activity == .interact && !ctx.hasObjects { return 0 }
         let tired = 1 - ctx.energy
         let night = ctx.hour < 6 || ctx.hour >= 23
         let morning = (6..<10).contains(ctx.hour)
@@ -107,6 +143,18 @@ public struct BehaviorPlanner: Sendable {
         // 元気なときほど遊ぶ。夜はあまり遊ばない
         case .playBall: w *= ctx.energy * ctx.energy * 2 * (night ? 0.3 : 1)
         default: break
+        }
+        // 生活リズムがオンのとき：眠るのは予定（夜）と昼寝だけ。夜の自由時間はのんびり、好奇心が強いと動き回る
+        if ctx.life {
+            let evening = (20..<22).contains(ctx.hour)
+            switch s.activity {
+            case .sleep: return 0
+            case .rest: w += 4 + 20 * tired * tired + 10 * (1 - ctx.mood); if evening { w *= 1.5 }
+            case .interact: w += 3 + 10 * ctx.curiosity
+            case .walk, .lookAround, .crossScreen, .jumpUp: w *= 0.7 + ctx.curiosity * 0.6
+            case .sit: if evening { w *= 1.5 }
+            default: break
+            }
         }
         // 同じ行動の連続や歩きっぱなしを避ける
         if ctx.last == s.activity { w *= s.activity == .idle ? 0.6 : 0.3 }

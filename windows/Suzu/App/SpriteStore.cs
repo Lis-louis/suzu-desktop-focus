@@ -20,7 +20,7 @@ internal sealed class SpriteStore : IDisposable
     {
         DirectoryPath = Locate();
         Manifest = SpriteManifest.Load(Path.Combine(DirectoryPath, "manifest.json"));
-        foreach (var name in Manifest.Entries.SelectMany(e => e.Frames).Distinct())
+        foreach (var name in Manifest.AllFrames)
         {
             var path = Path.Combine(DirectoryPath, name + ".png");
             try
@@ -39,7 +39,14 @@ internal sealed class SpriteStore : IDisposable
     public ISet<string> LoadedNames => _images.Keys.ToHashSet();
 
     /// <summary>全スプライト中の最大の幅/高さ比（ウィンドウ幅の決定用）</summary>
-    public double MaxAspect => _images.Values.Select(i => (double)i.Width / i.Height).DefaultIfEmpty(0.5).Max();
+    public double MaxAspect
+    {
+        get
+        {
+            var poseFrames = Manifest.Entries.SelectMany(e => e.Frames).ToHashSet();
+            return _images.Where(kv => poseFrames.Contains(kv.Key)).Select(kv => (double)kv.Value.Width / kv.Value.Height).DefaultIfEmpty(0.5).Max();
+        }
+    }
 
     public double Aspect(string name) => _images.TryGetValue(name, out var i) ? (double)i.Width / i.Height : 0.5;
 

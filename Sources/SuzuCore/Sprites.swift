@@ -3,6 +3,22 @@ import Foundation
 /// 鈴の体の姿勢。画像素材はこの単位で用意する（docs/ASSETS.md）。
 public enum Pose: String, Codable, CaseIterable, Sendable {
     case stand, walk, sit, sleep, stretch, joy, surprise, troubled, fall, dragged, climb, hang
+    // 生活の行動。絵がなければ fallback の順に近いポーズで代用する
+    case eat, chew, eatFinished, nap, wakeUp, rest, prepareMeal, interested, groom
+
+    /// 絵がないときに代わりに使うポーズ（最後は立ち姿）
+    public var fallback: Pose? {
+        switch self {
+        case .eat: .sit
+        case .chew: .eat
+        case .eatFinished: .joy
+        case .nap: .sleep
+        case .wakeUp: .stretch
+        case .rest: .sit
+        case .prepareMeal, .interested, .groom: .stand
+        default: nil
+        }
+    }
 }
 
 public enum Facing: String, Codable, CaseIterable, Sendable {
@@ -15,6 +31,8 @@ public enum Facing: String, Codable, CaseIterable, Sendable {
 /// 頭上に出す吹き出し記号。キャラクター画像は変えずに感情を補足する。
 public enum Emote: String, Sendable {
     case none, sleepy = "Zzz", joy = "♪", surprise = "!", question = "?", heart = "♡", dots = "…", stretch = "ん〜"
+    // 生活の行動（言語によって変えるものは App 層で上書き）
+    case munch = "もぐもぐ", yummy = "おいしい♪", hungry = "ぐぅ…", yawn = "ふぁ…", sparkle = "✨"
 }
 
 public struct SpriteManifest: Codable, Sendable {
@@ -30,9 +48,23 @@ public struct SpriteManifest: Codable, Sendable {
             self.pose = pose; self.facing = facing; self.frames = frames; self.fps = fps; self.bob = bob
         }
     }
+    /// 家具・食べ物の画像（省略可。登録がなければ App 層が仮の絵を描く）
+    public struct ObjectEntry: Codable, Sendable {
+        public var kind: ObjectKind
+        public var frames: [String]
+        public init(kind: ObjectKind, frames: [String]) { self.kind = kind; self.frames = frames }
+    }
     public var version: Int
     public var entries: [Entry]
-    public init(version: Int = 1, entries: [Entry]) { self.version = version; self.entries = entries }
+    public var objects: [ObjectEntry]?
+    public init(version: Int = 1, entries: [Entry], objects: [ObjectEntry]? = nil) {
+        self.version = version; self.entries = entries; self.objects = objects
+    }
+
+    /// manifest が参照している画像名すべて
+    public var allFrames: Set<String> {
+        Set(entries.flatMap(\.frames)).union((objects ?? []).flatMap(\.frames))
+    }
 
     public static func load(from url: URL) throws -> SpriteManifest {
         try JSONDecoder().decode(SpriteManifest.self, from: Data(contentsOf: url))
@@ -83,6 +115,14 @@ public struct SpriteCatalog: Sendable {
         if let r = lookup(pose) { return r }
         // 同じポーズの正面
         if let e = entry(pose, .front) { return make(e, mirrored: false, fallback: facing != .front) }
+        // 近いポーズ（食べる → 座る など）
+        var p = pose.fallback
+        while let q = p, q != .stand {
+            if let r = lookup(q) ?? entry(q, .front).map({ make($0, mirrored: false, fallback: true) }) {
+                return ResolvedSprite(frames: r.frames, fps: r.fps, bob: false, mirrored: r.mirrored, isFallback: true)
+            }
+            p = q.fallback
+        }
         if pose != .stand, let r = lookup(.stand) { return ResolvedSprite(frames: r.frames, fps: r.fps, bob: false, mirrored: r.mirrored, isFallback: true) }
         if let e = entry(.stand, .front) { return make(e, mirrored: false, fallback: true) }
         let any = manifest.entries.first!
@@ -91,7 +131,12 @@ public struct SpriteCatalog: Sendable {
 
     /// manifest が参照しているが存在しない画像名
     public func missingFiles(existing: Set<String>) -> [String] {
-        Array(Set(manifest.entries.flatMap(\.frames)).subtracting(existing)).sorted()
+        Array(manifest.allFrames.subtracting(existing)).sorted()
+    }
+
+    /// 家具・食べ物の画像（登録がなければ nil）
+    public func objectFrames(_ kind: ObjectKind) -> [String]? {
+        manifest.objects?.first { $0.kind == kind && !$0.frames.isEmpty }?.frames
     }
 
     /// 設計上必要だが未登録のポーズ×向き（ASSETS.md の自動レポート用）
@@ -100,7 +145,13 @@ public struct SpriteCatalog: Sendable {
         (.sit, [.front]), (.sleep, [.front]), (.stretch, [.front]), (.joy, [.front]),
         (.surprise, [.front]), (.troubled, [.front]), (.fall, [.front]), (.dragged, [.front]),
         (.climb, [.left, .right]), (.hang, [.front]),
+        // 生活の行動
+        (.eat, [.front]), (.chew, [.front]), (.eatFinished, [.front]), (.nap, [.front]), (.wakeUp, [.front]),
+        (.rest, [.front]), (.prepareMeal, [.front]), (.interested, [.front]), (.groom, [.front]),
     ]
+
+    /// 家具・食べ物で画像が未登録のもの
+    public func missingObjects() -> [ObjectKind] { ObjectKind.allCases.filter { objectFrames($0) == nil } }
 
     public func missingPoses() -> [(Pose, Facing)] {
         Self.required.flatMap { p, fs in fs.filter { entry(p, $0) == nil }.map { (p, $0) } }

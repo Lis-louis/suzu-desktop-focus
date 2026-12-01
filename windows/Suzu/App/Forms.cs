@@ -16,6 +16,13 @@ internal sealed class MascotStatus
     public int MeasuredFps { get; set; }
     /// <summary>ボールが出ている</summary>
     public bool BallOut { get; set; }
+    /// <summary>鈴の時刻（"7:05" など）と何日目か</summary>
+    public string LifeTimeText { get; set; } = "";
+    public int LifeDay { get; set; } = 1;
+    /// <summary>生活状態</summary>
+    public LifeState LifeState { get; set; } = new();
+    /// <summary>置いてある物の数</summary>
+    public int ObjectCount { get; set; }
     public event Action? Changed;
     public void NotifyChanged() => Changed?.Invoke();
 }
@@ -135,11 +142,13 @@ internal sealed class ControlPanelForm : SuzuForm
     private readonly Button _quit = new() { AutoSize = true, ForeColor = Color.FromArgb(200, 40, 40) };
     private readonly Updater _updater;
     private readonly UpdateBanner _updateBanner;
+    private readonly LifePanel _life;
+    private readonly Control _lifeDivider;
     private bool _updating;
 
     public ControlPanelForm(AppSettings settings, MascotStatus status, Updater updater,
                             Action onToggleRunning, Action onSummon, Action onConversation, Action onSettings, Action onQuit,
-                            Action onInstallUpdate, Action onToggleBall)
+                            Action onInstallUpdate, Action onToggleBall, Action<ObjectKind> onPlace, Action onClearObjects)
     {
         _settings = settings;
         _status = status;
@@ -174,7 +183,9 @@ internal sealed class ControlPanelForm : SuzuForm
         footer.Controls.Add(_quit, 1, 0);
 
         var scaleRow = new ScaleRow(settings, 200);
-        col.Controls.AddRange(new Control[] {header, _updateBanner, _now, _toggle, buttons, Divider(), scaleRow, _pause, _login, _showOnLaunch, Divider(), footer});
+        _life = new LifePanel(settings, status, onPlace, onClearObjects);
+        _lifeDivider = Divider();
+        col.Controls.AddRange(new Control[] {header, _updateBanner, _now, _toggle, buttons, _lifeDivider, _life, Divider(), scaleRow, _pause, _login, _showOnLaunch, Divider(), footer});
         Controls.Add(col);
 
         _toggle.Click += (_, _) => onToggleRunning();
@@ -237,6 +248,8 @@ internal sealed class ControlPanelForm : SuzuForm
         _bridge.Text = _status.BridgeConnected ? L.Pick("鈴秘書：接続中", "Suzu Secretary: connected") : L.Pick("鈴秘書：未接続", "Suzu Secretary: not connected");
         _quit.Text = L.Pick("アプリを終了", "Quit app");
         _updateBanner.UpdateTexts();
+        _life.Visible = _lifeDivider.Visible = _status.Running && _settings.LifeEnabled;
+        _life.UpdateTexts();
         ResumeLayout(true);
         _updating = false;
     }
@@ -323,6 +336,17 @@ internal sealed class SettingsForm : SuzuForm
     private readonly CheckBox _interact = MakeCheck();
     private readonly CheckBox _pause = MakeCheck();
     private readonly CheckBox _ballPlay = MakeCheck();
+    private readonly Label _lifeHeader = MakeLabel(9.5f, FontStyle.Bold, Theme.Navy);
+    private readonly CheckBox _lifeEnabled = MakeCheck();
+    private readonly Label _lifeLengthLabel = MakeLabel();
+    private readonly ComboBox _lifeLength = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
+    private readonly Label _lifeCycleLabel = MakeLabel();
+    private readonly NumericUpDown _lifeCycle = new() { Minimum = (decimal)LifeCycleConfig.MinCycle, Maximum = (decimal)LifeCycleConfig.MaxCycle, Increment = 5, Width = 70 };
+    private readonly Label _lifeSleepLabel = MakeLabel();
+    private readonly NumericUpDown _lifeSleep = new() { Minimum = 1, Maximum = 720, Width = 70 };
+    private readonly FlowLayoutPanel _lifeCustomRow = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 0) };
+    private readonly CheckBox _lifeAdvance = MakeCheck();
+    private readonly Label _lifeNote = MakeLabel(8.5f);
     private readonly Label _tempHeader = MakeLabel(9.5f, FontStyle.Bold, Theme.Navy);
     private readonly CheckBox _mirror = MakeCheck();
     private readonly CheckBox _placeholders = MakeCheck();
@@ -363,12 +387,21 @@ internal sealed class SettingsForm : SuzuForm
         _fpsNow.Margin = new Padding(8, 6, 0, 0);
         fpsRow.Controls.AddRange(new Control[] {_fpsLabel, _fps, _fpsNow});
 
+        var lengthRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 0) };
+        _lifeLengthLabel.Margin = new Padding(0, 6, 6, 0);
+        lengthRow.Controls.AddRange(new Control[] {_lifeLengthLabel, _lifeLength});
+        _lifeCycleLabel.Margin = new Padding(16, 6, 6, 0);
+        _lifeSleepLabel.Margin = new Padding(12, 6, 6, 0);
+        _lifeCustomRow.Controls.AddRange(new Control[] {_lifeCycleLabel, _lifeCycle, _lifeSleepLabel, _lifeSleep});
+        _lifeNote.MaximumSize = new Size(420, 0);
+
         var col = MakeColumn();
         col.MinimumSize = new Size(460, 0);
         col.Controls.AddRange(new Control[] {
             _langHeader, _language, Divider(),
             _appearanceHeader, sizeRow, opacityRow, _onTop, fpsRow, _sizeNote, Divider(),
             _behaviorHeader, _interact, _ballPlay, _pause, speedRow, Divider(),
+            _lifeHeader, _lifeEnabled, lengthRow, _lifeCustomRow, _lifeAdvance, _lifeNote, Divider(),
             _tempHeader, _mirror, _placeholders, _tempNote, Divider(),
             _startupHeader, _login, Divider(),
             _appHeader, _version, _autoUpdate, _updateState, _updateButton, Divider(),
@@ -389,6 +422,16 @@ internal sealed class SettingsForm : SuzuForm
         _status.Changed += OnStatusChanged;
         _interact.CheckedChanged += (_, _) => { if (!_updating) _settings.InteractWithWindows = _interact.Checked; };
         _ballPlay.CheckedChanged += (_, _) => { if (!_updating) _settings.AllowBallPlay = _ballPlay.Checked; };
+        _lifeEnabled.CheckedChanged += (_, _) => { if (!_updating) _settings.LifeEnabled = _lifeEnabled.Checked; };
+        _lifeAdvance.CheckedChanged += (_, _) => { if (!_updating) _settings.LifeAdvanceWhileClosed = _lifeAdvance.Checked; };
+        _lifeLength.SelectedIndexChanged += (_, _) =>
+        {
+            if (_updating || _lifeLength.SelectedIndex < 0) return;
+            if (_lifeLength.SelectedIndex < LifeCycleConfig.PresetMinutes.Length) _settings.SetLifePreset(LifeCycleConfig.PresetMinutes[_lifeLength.SelectedIndex]);
+            else if (_settings.IsLifePreset) _settings.LifeSleepMinutes = _settings.LifeSleepMinutes + 1;   // カスタムに切り替える
+        };
+        _lifeCycle.ValueChanged += (_, _) => { if (!_updating) _settings.LifeCycleMinutes = (double)_lifeCycle.Value; };
+        _lifeSleep.ValueChanged += (_, _) => { if (!_updating) _settings.LifeSleepMinutes = (double)_lifeSleep.Value; };
         _pause.CheckedChanged += (_, _) => { if (!_updating) _settings.Paused = _pause.Checked; };
         _mirror.CheckedChanged += (_, _) => { if (!_updating) _settings.AllowMirroring = _mirror.Checked; };
         _placeholders.CheckedChanged += (_, _) => { if (!_updating) _settings.AllowPlaceholders = _placeholders.Checked; };
@@ -512,6 +555,27 @@ internal sealed class SettingsForm : SuzuForm
         _ballPlay.Checked = _settings.AllowBallPlay;
         _pause.Text = L.Pick("自律行動を一時停止", "Pause autonomous behavior");
         _pause.Checked = _settings.Paused;
+        _lifeHeader.Text = L.Pick("生活", "Daily life");
+        _lifeEnabled.Text = L.Pick("生活リズムに従って過ごす（食事・お昼寝・夜の睡眠）", "Follow a daily routine (meals, naps, sleeping at night)");
+        _lifeEnabled.Checked = _settings.LifeEnabled;
+        _lifeLengthLabel.Text = L.Pick("鈴の 1 日の長さ", "Length of Suzu's day");
+        _lifeLength.Items.Clear();
+        foreach (var m in LifeCycleConfig.PresetMinutes)
+            _lifeLength.Items.Add(L.Pick($"現実の {m} 分（睡眠 {Math.Round(m / 6)} 分）", $"{m} real minutes (sleep {Math.Round(m / 6)} min)"));
+        _lifeLength.Items.Add(L.Pick("カスタム", "Custom"));
+        _lifeLength.SelectedIndex = _settings.IsLifePreset ? Array.IndexOf(LifeCycleConfig.PresetMinutes, _settings.LifeCycleMinutes) : LifeCycleConfig.PresetMinutes.Length;
+        _lifeLength.Enabled = _settings.LifeEnabled;
+        _lifeCustomRow.Visible = !_settings.IsLifePreset;
+        _lifeCycleLabel.Text = L.Pick("1 日の長さ（分）", "Day length (min)");
+        _lifeCycle.Value = (decimal)_settings.LifeCycleMinutes;
+        _lifeSleepLabel.Text = L.Pick("夜の睡眠（分）", "Night sleep (min)");
+        _lifeSleep.Maximum = (decimal)Math.Max(1, Math.Floor(_settings.LifeCycleMinutes * 0.5));
+        _lifeSleep.Value = (decimal)Math.Min(_settings.LifeSleepMinutes, (double)_lifeSleep.Maximum);
+        _lifeAdvance.Text = L.Pick("アプリを閉じている間も鈴の時間を進める", "Keep Suzu's time running while the app is closed");
+        _lifeAdvance.Checked = _settings.LifeAdvanceWhileClosed;
+        _lifeAdvance.Enabled = _settings.LifeEnabled;
+        _lifeNote.Text = L.Pick("起きている間（6:00〜22:00）と夜の睡眠（22:00〜6:00）に分けて時間が進みます。机・椅子・食べ物は通知領域のメニューやコントロールパネルから置けます。",
+                                "Time runs in two parts: awake (6:00–22:00) and night sleep (22:00–6:00). Place a desk, chair and food from the tray menu or the Control Panel.");
         _tempHeader.Text = L.Pick("素材が揃うまでの暫定設定", "Temporary options until the assets are ready");
         _mirror.Text = L.Pick("左向きに右向き画像を反転して使う（仮）", "Mirror the right-facing image for the left (temporary)");
         _mirror.Checked = _settings.AllowMirroring;
@@ -642,6 +706,94 @@ internal sealed class ConversationForm : SuzuForm
     protected override void Dispose(bool disposing)
     {
         if (disposing) _settings.Changed -= OnSettingsChanged;
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>コントロールパネルの「生活」：時刻・状態のバー・家具と食べ物を置くボタン</summary>
+internal sealed class LifePanel : TableLayoutPanel
+{
+    private readonly AppSettings _settings;
+    private readonly MascotStatus _status;
+    private readonly Label _time = new() { AutoSize = true, ForeColor = Theme.Navy, Margin = new Padding(0, 2, 0, 4) };
+    private readonly (Label Name, ProgressBar Bar, Label Value)[] _bars;
+    private readonly Button _desk = new() { AutoSize = true };
+    private readonly Button _chair = new() { AutoSize = true };
+    private readonly Button _food = new() { AutoSize = true };
+    private readonly Button _clear = new() { AutoSize = true };
+    private readonly ContextMenuStrip _foodMenu = new();
+    private readonly Label _note = new() { AutoSize = true, ForeColor = Color.Gray, Font = Theme.UiFont(8.5f), Margin = new Padding(0, 2, 0, 0) };
+    private readonly Action<ObjectKind> _onPlace;
+
+    public LifePanel(AppSettings settings, MascotStatus status, Action<ObjectKind> onPlace, Action onClear)
+    {
+        _settings = settings;
+        _status = status;
+        _onPlace = onPlace;
+        AutoSize = true;
+        ColumnCount = 1;
+        Dock = DockStyle.Fill;
+        Margin = Padding.Empty;
+
+        var grid = new TableLayoutPanel { AutoSize = true, ColumnCount = 6, Margin = Padding.Empty };
+        _bars = Enumerable.Range(0, 6).Select(_ => (
+            new Label { AutoSize = true, ForeColor = Color.FromArgb(90, 90, 90), Font = Theme.UiFont(8.5f), Margin = new Padding(0, 4, 4, 0) },
+            new ProgressBar { Width = 80, Height = 12, Maximum = 100, Margin = new Padding(0, 6, 4, 0) },
+            new Label { AutoSize = true, ForeColor = Color.Gray, Font = Theme.UiFont(8.5f), Margin = new Padding(0, 4, 10, 0) })).ToArray();
+        for (int i = 0; i < _bars.Length; i++)
+        {
+            int row = i / 2, c = i % 2 * 3;
+            grid.Controls.Add(_bars[i].Name, c, row);
+            grid.Controls.Add(_bars[i].Bar, c + 1, row);
+            grid.Controls.Add(_bars[i].Value, c + 2, row);
+        }
+        var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
+        buttons.Controls.AddRange(new Control[] {_desk, _chair, _food, _clear});
+        Controls.Add(_time);
+        Controls.Add(grid);
+        Controls.Add(buttons);
+        Controls.Add(_note);
+        _note.MaximumSize = new Size(380, 0);
+
+        _desk.Click += (_, _) => onPlace(ObjectKind.Desk);
+        _chair.Click += (_, _) => onPlace(ObjectKind.Chair);
+        _food.Click += (_, _) => _foodMenu.Show(_food, new Point(0, _food.Height));
+        _clear.Click += (_, _) => onClear();
+    }
+
+    public void UpdateTexts()
+    {
+        var L = _settings.Language;
+        var s = _status.LifeState;
+        _time.Text = L.Pick($"🕒 鈴の時刻 {_status.LifeTimeText}（{_status.LifeDay} 日目）", $"🕒 Suzu's time {_status.LifeTimeText} (day {_status.LifeDay})");
+        (string Ja, string En, double V)[] rows =
+        [
+            ("空腹", "Hunger", s.Hunger), ("満腹", "Fullness", s.Fullness), ("体力", "Energy", s.Energy),
+            ("眠気", "Sleepiness", s.Sleepiness), ("機嫌", "Mood", s.Mood), ("好奇心", "Curiosity", s.Curiosity),
+        ];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            _bars[i].Name.Text = L.Pick(rows[i].Ja, rows[i].En);
+            _bars[i].Bar.Value = (int)Math.Round(Math.Clamp(rows[i].V, 0, 100));
+            _bars[i].Value.Text = ((int)Math.Round(rows[i].V)).ToString();
+        }
+        _desk.Text = L.Pick("机", "Desk");
+        _chair.Text = L.Pick("椅子", "Chair");
+        _food.Text = L.Pick("食べ物 ▾", "Food ▾");
+        _clear.Text = L.Pick("片付ける", "Clear");
+        _clear.Enabled = _status.ObjectCount > 0;
+        _foodMenu.Items.Clear();
+        foreach (var k in ObjectKindExtensions.Foods)
+        {
+            var kind = k;
+            _foodMenu.Items.Add(L.ObjectName(kind), null, (_, _) => _onPlace(kind));
+        }
+        _note.Text = L.Pick("置いた物はドラッグで動かせます。右クリックで片付けられます。", "Drag things to move them. Right-click to remove.");
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _foodMenu.Dispose();
         base.Dispose(disposing);
     }
 }

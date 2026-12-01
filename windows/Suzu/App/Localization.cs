@@ -22,6 +22,10 @@ internal static class LanguageExtensions
     {
         Emote.None => null,
         Emote.Stretch => l.Pick("ん〜", "Mmm~"),
+        Emote.Munch => l.Pick("もぐもぐ", "Nom nom"),
+        Emote.Yummy => l.Pick("おいしい♪", "Yummy♪"),
+        Emote.Hungry => l.Pick("ぐぅ…", "Grumble…"),
+        Emote.Yawn => l.Pick("ふぁ…", "Yawn…"),
         _ => e.RawText(),
     };
 
@@ -47,6 +51,38 @@ internal static class LanguageExtensions
         Activity.React => l.Pick("反応している", "Reacting"),
         Activity.Dragged => l.Pick("つままれている", "Being carried"),
         Activity.Falling => l.Pick("落ちている", "Falling"),
+        Activity.Rest => l.Pick("ひと休みしている", "Taking a break"),
+        Activity.Interact => l.Pick("置いてある物を見に行っている", "Checking out something nearby"),
+        Activity.Eat => l.Pick("ごはんを食べている", "Eating"),
+        Activity.PrepareMeal => l.Pick("ごはんの用意をしている", "Getting a meal ready"),
+        Activity.Nap => l.Pick("お昼寝中", "Taking a nap"),
+        Activity.WakeUp => l.Pick("起きたところ", "Just woke up"),
+        Activity.Groom => l.Pick("身支度をしている", "Getting ready for the day"),
         _ => "",
+    };
+
+    /// <summary>置く物の名前</summary>
+    public static string ObjectName(this AppLanguage l, ObjectKind k) =>
+        k.Food() is { } f ? l.Pick(f.NameJa, f.NameEn) : k == ObjectKind.Desk ? l.Pick("机", "Desk") : l.Pick("椅子", "Chair");
+
+    /// <summary>生活の出来事に合わせた鈴のひとこと（null なら何も言わない）</summary>
+    public static string? LifeNoticeText(this AppLanguage l, MascotSimulation.LifeNotice n) => n.Kind switch
+    {
+        MascotSimulation.NoticeKind.GoingToSleep => l.Pick("そろそろ寝ますね。おやすみなさい…", "Time for bed. Good night…"),
+        MascotSimulation.NoticeKind.WokeUp => l.Pick("ふぁ…おはようございます！", "Yawn… Good morning!"),
+        MascotSimulation.NoticeKind.Grooming => l.Pick("身支度しなきゃ", "Let me get ready"),
+        MascotSimulation.NoticeKind.Napping => l.Pick("ちょっとだけ、お昼寝…", "Just a little nap…"),
+        MascotSimulation.NoticeKind.Preparing => n.Object.Food()?.IsSnack == true
+            ? l.Pick("おやつにしようかな♪", "Snack time♪") : l.Pick("ごはんの用意をしますね", "Let me get a meal ready"),
+        MascotSimulation.NoticeKind.StartedEating => l.Pick("いただきます！", "Let's eat!"),
+        MascotSimulation.NoticeKind.Ate => n.Favorite
+            ? l.Pick("おいしかった〜！ごちそうさまでした♪", "That was delicious! Thank you♪") : l.Pick("ごちそうさまでした", "Thanks for the meal"),
+        MascotSimulation.NoticeKind.SkippedMeal => n.Slot == LifeEvent.Snack
+            ? l.Pick("おやつは…まだいいかな", "No snack for me yet") : l.Pick("まだお腹いっぱいです", "I'm still full"),
+        MascotSimulation.NoticeKind.MealInterrupted => l.Pick("あっ、まだ食べてたのに…", "Hey, I was still eating…"),
+        MascotSimulation.NoticeKind.FoundFood => n.Favorite
+            ? l.Pick($"わぁ、{l.ObjectName(n.Object)}！", $"Wow, {l.ObjectName(n.Object)}!")
+            : l.Pick($"あ、{l.ObjectName(n.Object)}だ", $"Oh, {l.ObjectName(n.Object)}"),
+        _ => null,
     };
 }

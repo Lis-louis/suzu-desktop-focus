@@ -24,6 +24,9 @@
   Her choices depend on her energy, the time of day, where she is, and cooldowns, so her behavior isn't purely random.
 - **Interacts with windows**: hops up onto windows from the floor (0.5.3 and later), stands on top of windows, moves along when a window moves, falls when it closes, and jumps down.
 - **Mouse interaction**: click to get a reaction, drag to move or throw her, double-click to open the chat window. She turns toward your cursor.
+- **A day in Suzu's life** (0.6.0 and later): 60 real minutes make one day for Suzu. She wakes up, gets ready, has breakfast, free time, lunch, a nap, a snack, dinner, evening free time, and goes to bed.
+  She decides on her own from six states (hunger, fullness, energy, sleepiness, mood, curiosity) and the time, so she skips a meal when she is full and eats outside mealtimes when she is hungry.
+  Place a desk, a chair and food (sushi, steak, rice, cake, a drink) and she walks to the desk to eat (if nothing is out, she gets a meal ready herself)
 - **Ball play** (Windows 0.5.0 and later, Mac 0.5.3 and later): Suzu chases a ball and kicks it around. She sometimes brings one out on her own, and you can bring one out with "Ball" in the menu or Control Panel. Drag the ball to throw it, or click it to make it bounce.
 - **Smooth motion**: draws in step with your monitor's refresh rate (180 fps on a 180 Hz monitor).
 - **Make her your own**: size (40–200%), opacity, keep-on-top, movement speed, and frame rate.
@@ -75,6 +78,8 @@ If you are on a version without automatic updates (Windows 0.1.0, macOS 0.2.0 or
 | Right-click Suzu | Menu (stop, call, play with a ball, pause, size, keep on top, chat, settings) |
 | Drag the ball | Throw it. Suzu runs after it and starts playing |
 | Click the ball | The ball bounces |
+| Drag a desk, chair or food | Moves it (drop food onto a desk to put it on the desk). Right-click to remove |
+| Click Suzu while she eats or sleeps | Stops the meal / wakes her up (at night she goes back to sleep after a while) |
 | Scroll over Suzu while holding ⌘ (macOS) / Ctrl (Windows) | Resize her |
 | Click the Dock icon (macOS) / the tray icon (Windows) | Open the control panel |
 | Click the bell in the menu bar (macOS) / right-click the tray icon (Windows) | Same menu as right-clicking Suzu |
@@ -90,6 +95,7 @@ On Windows, Suzu's icon sits in the notification area (system tray) at the right
 - **Chat** / **Settings**: open the chat window or the settings.
 - **Size**: adjust with the slider or the − / + buttons.
 - **Pause autonomous behavior**: keeps her still where she is.
+- **Daily life** (when the daily routine is on): Suzu's time, bars for the six states, buttons to place a desk, chair or food, and a button to clear them.
 - **Launch at login** (on Windows, "Launch when you sign in"): starts automatically (on macOS, works best with the app in `/Applications`).
 
 ### Settings
@@ -104,6 +110,9 @@ On Windows, Suzu's icon sits in the notification area (system tray) at the right
 | Climb onto and jump off windows | Whether she uses windows as footholds | On |
 | Play with a ball | Whether she plays with the ball (and sometimes brings one out on her own) | On |
 | Pause autonomous behavior | Keeps her still | Off |
+| Follow a daily routine | Whether she lives a daily life (meals, naps, sleeping at night) | On |
+| Length of Suzu's day | 30, 60 or 120 real minutes (night sleep is 1/6 of it) or custom | 60 min (10 min of sleep) |
+| Keep Suzu's time running while the app is closed | When off, Suzu's time stops while the app is closed | Off |
 | Movement speed | ×0.5–×2.0 | ×1.0 |
 | Temporary options until the assets are ready | See below | Off |
 
@@ -232,6 +241,7 @@ powershell -File tools\send_event.ps1 '{"type":"speak","text":"Good work today!"
 | Basic animation and moving around the desktop | Done (within the current assets) |
 | Standing on, following, and jumping off windows | Done |
 | Hanging and climbing | Logic done, waiting for assets |
+| Daily life (meals, naps, sleep, furniture and food) | Done (0.6.0). Furniture and food art is in. Suzu's sitting, eating and sleeping poses are waiting for assets; until then she uses the nearest pose (standing) plus a bubble ([docs/ASSETS.md](docs/ASSETS.md)) |
 | Sitting, sleeping, walk animation | Waiting for assets |
 | Full Suzu Secretary integration | Planned, to match Suzu Secretary's implementation |
 

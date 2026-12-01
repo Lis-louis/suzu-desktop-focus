@@ -52,13 +52,19 @@ SuzuApp (AppKit / SwiftUI)                    ← 表示・入力・OS 連携
  ├─ MascotPanel/View    透過ウィンドウ、スプライト描画、マウス入力
  ├─ EnvironmentSensor   画面・ウィンドウ → Terrain
  ├─ SpriteStore         manifest.json と PNG の読み込み
+ ├─ ObjectWindow        家具・食べ物の透過ウィンドウ（ドラッグ・右クリックで片付け・仮の絵）
  ├─ Settings / Conversation / SpeechBubble
  │
 SuzuCore (純粋ロジック・AppKit 非依存・単体テスト対象)
  ├─ Terrain             床（画面下端・窓の上端）と壁、遮蔽計算
  ├─ Sprites             Pose × Facing → 画像の解決とフォールバック、不足素材の列挙
  ├─ Behavior            行動定義（重み・時間・クールダウン・場所）と状況補正付き抽選
- └─ MascotSimulation    状態機械＋物理（歩行・落下・登攀・ぶら下がり・ドラッグ）
+ ├─ LifeClock           生活時計（現実の 60 分＝鈴の 1 日）とその日の予定（日ごとに少しずらす）
+ ├─ LifeState           生活状態（空腹・満腹・体力・眠気・機嫌・好奇心）と変化量
+ ├─ LifePlanner         生活の判断（就寝・身支度・食事・食事の見送り・お昼寝・休憩）
+ ├─ WorldObjects        机・椅子・食べ物の配置、座る位置、食べ物の予約と消費（二重消費の防止）
+ ├─ LifeSystem          生活のまとめ役（時計・状態・予定・物）と保存・復元
+ └─ MascotSimulation    状態機械＋物理（歩行・落下・登攀・ぶら下がり・ドラッグ）＋生活の行動（食事・睡眠・お昼寝）
  │
 SuzuBridge (鈴秘書との境界)
  ├─ SecretaryBridge     プロトコル（差し替え可能）

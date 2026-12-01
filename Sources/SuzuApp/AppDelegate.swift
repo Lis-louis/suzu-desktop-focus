@@ -4,7 +4,7 @@ import SwiftUI
 import SuzuBridge
 import SuzuCore
 
-final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, BallViewDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, BallViewDelegate, ObjectViewDelegate {
     private let settings = AppSettings()
     private let sensor = EnvironmentSensor()
     private var sprites: SpriteStore!
@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
     /// 鈴が自分で出したボール（遊び終わったら自分で片付ける）
     private var ballBySuzu = false
     private var ballIdle: Double = 0
+    /// 家具・食べ物の表示
+    private let objectLayer = ObjectLayer()
     private let bubble = SpeechBubble()
     private var statusItem: NSStatusItem!
     private let bridge: SecretaryBridge = DistributedNotificationBridge()
@@ -50,7 +52,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         config.climbSpeed = 28 * settings.moveSpeed
         config.allowPlaceholders = settings.allowPlaceholders
         config.allowBallPlay = settings.allowBallPlay
-        sim = MascotSimulation(config: config, catalog: SpriteCatalog(manifest: sprites.manifest, allowMirroring: settings.allowMirroring))
+        config.lifeEnabled = settings.lifeEnabled
+        // 生活（仮想時刻・状態・家具と食べ物）を前回の続きから
+        let life = LifeSystem(config: settings.lifeCycle)
+        if let data = settings.lifeData {
+            life.restore(from: data, now: Date(), advanceWhileClosed: settings.lifeAdvanceWhileClosed, config: settings.lifeCycle)
+        }
+        life.world.bodyHeight = settings.bodyHeight
+        sim = MascotSimulation(config: config, catalog: SpriteCatalog(manifest: sprites.manifest, allowMirroring: settings.allowMirroring), life: life)
+        objectLayer.delegate = self
+        objectLayer.imageFor = { [weak self] kind in
+            guard let self, let name = self.sim.catalog.objectFrames(kind)?.first else { return nil }
+            return self.sprites.image(name)
+        }
 
         panel = MascotPanel(size: windowSize())
         view = MascotView(frame: NSRect(origin: .zero, size: windowSize()))
@@ -65,7 +79,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         sensor.interactWithWindows = settings.interactWithWindows
         sensor.headroom = settings.bodyHeight + 20
         sim.updateTerrain(sensor.terrain())
+        sim.world.resnap(terrain: sim.terrain)
         sim.place(at: initialPosition())
+        // 開発用：SUZU_DEBUG_LIFE_TIME=12:00 のように時刻を指定して起動すると、鈴の時刻をそこに合わせる（動作確認用）
+        if let t = ProcessInfo.processInfo.environment["SUZU_DEBUG_LIFE_TIME"], let m = Self.parseMinute(t) {
+            sim.life.setTime(minute: m)
+        }
 
         setupStatusItem()
         setupMainMenu()
@@ -79,6 +98,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         // 開発用：環境変数 SUZU_DEBUG_BALL=1 で起動すると、すぐにボールを出す（動作確認用）
         if ProcessInfo.processInfo.environment["SUZU_DEBUG_BALL"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.spawnBall(bySuzu: false) }
+        }
+        // 開発用：SUZU_DEBUG_LIFE=1 で起動すると、机・椅子・お寿司を出す（食事の動作確認用）
+        if ProcessInfo.processInfo.environment["SUZU_DEBUG_LIFE"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.placeObject(.desk); self?.placeObject(.chair); self?.placeObject(.sushi)
+            }
         }
     }
 
@@ -120,9 +145,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
 
     private func stopMascot() {
         settings.savedPosition = sim.position
+        saveLife()
         stopTimers()
         bubble.close()
         hideBall()
+        objectLayer.hideAll()
         panel.orderOut(nil)
         settings.mascotRunning = false
         status.running = false
@@ -136,6 +163,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
     private func updateStatusText() {
         let text = L.activityText(sim.activity)
         if status.activityText != text { status.activityText = text }
+        let life = sim.life
+        if status.lifeTimeText != life.clock.timeText { status.lifeTimeText = life.clock.timeText }
+        if status.lifeDay != life.clock.day { status.lifeDay = life.clock.day }
+        if status.lifeState != life.state { status.lifeState = life.state }
+        if status.objectCount != life.world.objects.count { status.objectCount = life.world.objects.count }
         if status.bridgeConnected != bridge.isConnected { status.bridgeConnected = bridge.isConnected }
     }
 
@@ -156,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
 
     func applicationWillTerminate(_ note: Notification) {
         settings.savedPosition = sim?.position
+        if sim != nil { saveLife() }
         stopTimers()
         bridge.stop()
         bubble.close()
@@ -233,11 +266,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         sim.step(dt)
         updateBall(dt)
         render()
-        if now - lastSave > 30 { settings.savedPosition = sim.position; lastSave = now }
+        speakLifeNotices()
+        if now - lastSave > 30 { settings.savedPosition = sim.position; saveLife(); lastSave = now }
+    }
+
+    // MARK: - 生活
+
+    private func saveLife() { settings.lifeData = sim.life.encode(at: Date()) }
+
+    static func parseMinute(_ text: String) -> Double? {
+        let parts = text.split(separator: ":").compactMap { Double($0) }
+        guard parts.count == 2, (0..<24).contains(parts[0]), (0..<60).contains(parts[1]) else { return nil }
+        return parts[0] * 60 + parts[1]
+    }
+
+    /// 生活の出来事を吹き出しで知らせる（秘書の吹き出しが出ているときは邪魔しない）
+    private func speakLifeNotices() {
+        for n in sim.drainNotices() {
+            guard let text = L.lifeNoticeText(n), !bubble.isVisible || bubble.isLifeText else { continue }
+            bubble.show(text, above: spriteRectOnScreen(), seconds: 3.5)
+            bubble.isLifeText = true
+        }
+    }
+
+    private func renderObjects() {
+        objectLayer.sync(sim.world, bodyHeight: settings.bodyHeight, level: panel.level, alpha: CGFloat(settings.opacity),
+                         mascot: panel, visible: status.running)
+    }
+
+    /// 家具・食べ物を置く。食べ物は近くの机の上に、なければ鈴の近くの床に置く。
+    private func placeObject(_ kind: ObjectKind) {
+        guard status.running else { return }
+        let h = settings.bodyHeight
+        let p = sim.position
+        let dir: CGFloat = sim.facing == .left ? -1 : 1
+        var target = CGPoint(x: p.x + dir * h * (kind.isFurniture ? 0.9 : 0.6), y: p.y + h)
+        if kind.isFood, let desk = sim.world.desks.filter({ abs($0.position.y - p.y) < 2 })
+            .min(by: { abs($0.position.x - p.x) < abs($1.position.x - p.x) }) {
+            let n = sim.world.edibleFoods.filter { sim.world.desk(under: $0)?.id == desk.id }.count
+            target = CGPoint(x: desk.position.x + CGFloat(n % 3 - 1) * h * 0.28, y: sim.world.deskTop(desk) + 20)
+        }
+        if let s = sim.terrain.screen(columnContaining: p) ?? sim.terrain.screens.first {
+            let half = kind.size(bodyHeight: h).width / 2
+            target.x = min(max(target.x, s.visibleFrame.minX + half), s.visibleFrame.maxX - half)
+        }
+        let id = sim.world.add(kind, at: target, terrain: sim.terrain)
+        renderObjects()
+        if kind.isFood { sim.noticeFood(id) }
+    }
+
+    @objc private func placeFromMenu(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let k = ObjectKind(rawValue: raw) { placeObject(k) }
+    }
+
+    @objc private func clearObjects() { sim.world.removeAll(); renderObjects() }
+
+    @objc private func removeObjectFromMenu(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? Int { sim.world.remove(id); renderObjects() }
+    }
+
+    /// 「家具・食べ物」サブメニュー
+    private func makeObjectsMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: L.pick("家具・食べ物を置く", "Place Furniture & Food"), action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for k in [ObjectKind.desk, .chair] + ObjectKind.foods {
+            if k == .sushi { sub.addItem(.separator()) }
+            let i = sub.addItem(withTitle: L.objectName(k), action: #selector(placeFromMenu(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = k.rawValue
+        }
+        sub.addItem(.separator())
+        sub.addItem(withTitle: L.pick("全部片付ける", "Remove All"), action: #selector(clearObjects), keyEquivalent: "").target = self
+        item.submenu = sub
+        return item
+    }
+
+    // MARK: - ObjectViewDelegate
+
+    func objectMoved(_ id: Int, to bottomCenter: CGPoint) { sim.world.move(id, to: bottomCenter) }
+
+    func objectDropped(_ id: Int, at bottomCenter: CGPoint) {
+        sim.world.drop(id, at: bottomCenter, terrain: sim.terrain)
+        objectLayer.invalidate()
+        renderObjects()
+        if sim.world.object(id)?.kind.isFood == true { sim.noticeFood(id) }
+    }
+
+    func objectMenu(_ id: Int) -> NSMenu {
+        let m = NSMenu()
+        if let o = sim.world.object(id) {
+            let title = m.addItem(withTitle: L.objectName(o.kind), action: nil, keyEquivalent: "")
+            title.isEnabled = false
+        }
+        let r = m.addItem(withTitle: L.pick("片付ける", "Remove"), action: #selector(removeObjectFromMenu(_:)), keyEquivalent: "")
+        r.target = self
+        r.representedObject = id
+        return m
     }
 
     private func refreshTerrain() {
-        if controlWindow?.isVisible == true { updateStatusText() }
+        if controlWindow?.isVisible == true || settingsWindow?.isVisible == true { updateStatusText() }
         if displayLink != nil { measureFrameRate() }
         if sim.motion == .dragged { return }
         sim.updateTerrain(sensor.terrain())
@@ -250,6 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         let image = sprites.image(resolved.frames[frameIndex])
         let scale = panel.backingScaleFactor
         view.render(image: image, mirrored: resolved.mirrored, bob: snap.bobOffset, emoteText: L.emoteText(snap.emote), scale: scale)
+        renderObjects()
         let size = panel.frame.size
         var origin = CGPoint(x: snap.position.x - size.width / 2, y: snap.position.y)
         origin.x = (origin.x * scale).rounded() / scale
@@ -341,6 +470,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
             self.sim.config.allowBallPlay = v
             if !v && self.ballBySuzu { self.hideBall() }
         }.store(in: &cancellables)
+        settings.$lifeEnabled.dropFirst().sink { [weak self] v in self?.sim.config.lifeEnabled = v }.store(in: &cancellables)
+        settings.$lifeCycleMinutes.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { if let self { self.sim.life.setConfig(self.settings.lifeCycle) } }
+        }.store(in: &cancellables)
+        settings.$lifeSleepMinutes.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { if let self { self.sim.life.setConfig(self.settings.lifeCycle) } }
+        }.store(in: &cancellables)
         settings.$allowPlaceholders.dropFirst().sink { [weak self] v in self?.sim.config.allowPlaceholders = v }.store(in: &cancellables)
         settings.$allowMirroring.dropFirst().sink { [weak self] v in self?.sim.catalog.allowMirroring = v }.store(in: &cancellables)
         settings.$opacity.dropFirst().sink { [weak self] _ in DispatchQueue.main.async { self?.applyWindowAppearance() } }.store(in: &cancellables)
@@ -363,6 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         panel.level = settings.alwaysOnTop ? .floating : .normal
         ballPanel.panel.alphaValue = CGFloat(settings.opacity)
         ballPanel.panel.level = panel.level
+        objectLayer.setAppearance(level: panel.level, alpha: CGFloat(settings.opacity))
     }
 
     private func applyScale() {
@@ -371,6 +508,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         sim.config.bodyWidth = h * 0.38
         sensor.headroom = h + 20
         sim.ball?.radius = ballRadius
+        sim.world.bodyHeight = h
+        objectLayer.invalidate()
         view.bodyHeight = h
         panel.setContentSize(windowSize())
         view.frame = NSRect(origin: .zero, size: windowSize())
@@ -383,6 +522,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         let nc = NotificationCenter.default
         nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.refreshTerrain()
+            if let self { self.sim.world.resnap(terrain: self.sim.terrain) }
             self?.applyFrameRate()
         }
         let ws = NSWorkspace.shared.notificationCenter
@@ -520,6 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         if status.running {
             m.addItem(withTitle: status.ballOut ? L.pick("ボールをしまう", "Put the Ball Away") : L.pick("ボールで遊ぶ", "Play with a Ball"),
                       action: #selector(toggleBall), keyEquivalent: "").target = self
+            if settings.lifeEnabled { m.addItem(makeObjectsMenuItem()) }
         }
         let pause = m.addItem(withTitle: L.pick("自律行動を一時停止", "Pause Autonomous Behavior"), action: #selector(togglePause), keyEquivalent: "")
         pause.target = self
@@ -586,6 +727,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
                 onToggleRunning: { [weak self] in self?.toggleRunning() },
                 onSummon: { [weak self] in self?.summon() },
                 onToggleBall: { [weak self] in self?.toggleBall() },
+                onPlace: { [weak self] k in self?.placeObject(k) },
+                onClearObjects: { [weak self] in self?.clearObjects() },
                 onConversation: { [weak self] in self?.openConversation() },
                 onSettings: { [weak self] in self?.openSettings() },
                 onQuit: { NSApp.terminate(nil) })

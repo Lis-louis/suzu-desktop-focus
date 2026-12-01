@@ -1,4 +1,5 @@
 import SwiftUI
+import SuzuCore
 
 /// コントロールパネルに表示する状態
 final class MascotStatus: ObservableObject {
@@ -15,6 +16,13 @@ final class MascotStatus: ObservableObject {
     @Published var ballOut = false
     /// 設定画面が開いているか（開いているときだけ fps を更新する）
     var settingsVisible = false
+    /// 鈴の時刻（"7:05" など）と何日目か
+    @Published var lifeTimeText = ""
+    @Published var lifeDay = 1
+    /// 生活状態
+    @Published var lifeState = LifeState()
+    /// 置いてある物の数
+    @Published var objectCount = 0
 }
 
 /// 鈴の起動・停止などをまとめた操作画面
@@ -25,6 +33,8 @@ struct ControlPanelView: View {
     var onToggleRunning: () -> Void
     var onSummon: () -> Void
     var onToggleBall: () -> Void
+    var onPlace: (ObjectKind) -> Void
+    var onClearObjects: () -> Void
     var onConversation: () -> Void
     var onSettings: () -> Void
     var onQuit: () -> Void
@@ -75,6 +85,11 @@ struct ControlPanelView: View {
             }
             .frame(maxWidth: .infinity)
 
+            if status.running && settings.lifeEnabled {
+                Divider()
+                LifeStatusView(status: status, settings: settings, onPlace: onPlace, onClearObjects: onClearObjects)
+            }
+
             Divider()
             ScaleSlider(settings: settings)
             Toggle(L.pick("自律行動を一時停止（その場でじっとする）", "Pause autonomous behavior (stay still)"), isOn: $settings.paused).disabled(!status.running)
@@ -111,5 +126,67 @@ struct UpdateBanner: View {
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.86, green: 0.90, blue: 1.0).opacity(0.6)))
+    }
+}
+
+/// コントロールパネルの「生活」：時刻・状態のバー・家具と食べ物を置くボタン
+struct LifeStatusView: View {
+    @ObservedObject var status: MascotStatus
+    @ObservedObject var settings: AppSettings
+    var onPlace: (ObjectKind) -> Void
+    var onClearObjects: () -> Void
+
+    private let accent = Color(red: 0.49, green: 0.58, blue: 0.85)
+
+    var body: some View {
+        let L = settings.language
+        let s = status.lifeState
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(L.pick("鈴の時刻 \(status.lifeTimeText)（\(status.lifeDay) 日目）", "Suzu's time \(status.lifeTimeText) (day \(status.lifeDay))"),
+                      systemImage: "clock").font(.callout.monospacedDigit())
+                Spacer()
+            }
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
+                GridRow {
+                    bar(L.pick("空腹", "Hunger"), s.hunger, .orange)
+                    bar(L.pick("満腹", "Fullness"), s.fullness, .green)
+                }
+                GridRow {
+                    bar(L.pick("体力", "Energy"), s.energy, accent)
+                    bar(L.pick("眠気", "Sleepiness"), s.sleepiness, .purple)
+                }
+                GridRow {
+                    bar(L.pick("機嫌", "Mood"), s.mood, .pink)
+                    bar(L.pick("好奇心", "Curiosity"), s.curiosity, .teal)
+                }
+            }
+            HStack {
+                Button(L.pick("机", "Desk"), systemImage: "table.furniture") { onPlace(.desk) }
+                Button(L.pick("椅子", "Chair"), systemImage: "chair") { onPlace(.chair) }
+                Menu {
+                    ForEach(ObjectKind.foods, id: \.self) { k in
+                        Button(L.pick(k.food!.nameJa, k.food!.nameEn)) { onPlace(k) }
+                    }
+                } label: {
+                    Label(L.pick("食べ物", "Food"), systemImage: "fork.knife")
+                }
+                .fixedSize()
+                Spacer()
+                Button(L.pick("片付ける", "Clear"), systemImage: "trash", action: onClearObjects)
+                    .disabled(status.objectCount == 0)
+            }
+            .controlSize(.small)
+            Text(L.pick("置いた物はドラッグで動かせます。右クリックで片付けられます。", "Drag things to move them. Right-click to remove."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func bar(_ title: String, _ value: Double, _ color: Color) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.caption).frame(width: 52, alignment: .leading)
+            ProgressView(value: min(max(value, 0), 100), total: 100).tint(color).frame(width: 90)
+            Text("\(Int(value.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 24, alignment: .trailing)
+        }
     }
 }

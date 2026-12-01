@@ -30,6 +30,13 @@ internal sealed class AppSettings
         public bool AutoInstallUpdates { get; set; } = true;
         /// <summary>ボール遊びをする（ときどき自分でボールを出して遊ぶ）</summary>
         public bool AllowBallPlay { get; set; } = true;
+        /// <summary>生活リズム（食事・睡眠・昼寝など）に従って過ごす</summary>
+        public bool LifeEnabled { get; set; } = true;
+        /// <summary>鈴の 1 日の長さ（現実の分）と、そのうち夜の睡眠の長さ</summary>
+        public double LifeCycleMinutes { get; set; } = 60;
+        public double LifeSleepMinutes { get; set; } = 10;
+        /// <summary>アプリを閉じている間も鈴の時間を進める（既定は止める）</summary>
+        public bool LifeAdvanceWhileClosed { get; set; }
     }
 
     public const double BaseBodyHeight = 180;
@@ -47,6 +54,8 @@ internal sealed class AppSettings
 
     public static string Directory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Suzu");
     private static string FilePath => Path.Combine(Directory, "settings.json");
+    /// <summary>生活の保存データ（仮想時刻・状態・家具と食べ物）</summary>
+    private static string LifePath => Path.Combine(Directory, "life.json");
 
     private readonly Data _d;
 
@@ -117,6 +126,61 @@ internal sealed class AppSettings
         AllowMirroring = false;
         AllowPlaceholders = false;
         AllowBallPlay = true;
+        LifeEnabled = true;
+        SetLifePreset(60);
+        LifeAdvanceWhileClosed = false;
+    }
+
+    /// <summary>生活リズム（食事・睡眠・昼寝など）に従って過ごす</summary>
+    public bool LifeEnabled { get => _d.LifeEnabled; set => Set(_d.LifeEnabled, value, v => _d.LifeEnabled = v, nameof(LifeEnabled)); }
+    /// <summary>鈴の 1 日の長さ（現実の分）。30・60・120 のほかは「カスタム」</summary>
+    public double LifeCycleMinutes
+    {
+        get => Math.Clamp(Math.Round(_d.LifeCycleMinutes), LifeCycleConfig.MinCycle, LifeCycleConfig.MaxCycle);
+        set
+        {
+            Set(_d.LifeCycleMinutes, Math.Clamp(Math.Round(value), LifeCycleConfig.MinCycle, LifeCycleConfig.MaxCycle), v => _d.LifeCycleMinutes = v, nameof(LifeCycleMinutes));
+            if (LifeSleepMinutes > LifeCycleMinutes * 0.5) LifeSleepMinutes = Math.Round(LifeCycleMinutes / 6);
+        }
+    }
+    /// <summary>そのうち夜の睡眠の長さ（現実の分）</summary>
+    public double LifeSleepMinutes
+    {
+        get => Math.Clamp(Math.Round(_d.LifeSleepMinutes), 1, Math.Max(1, Math.Floor(LifeCycleMinutes * 0.5)));
+        set => Set(_d.LifeSleepMinutes, Math.Clamp(Math.Round(value), 1, Math.Max(1, Math.Floor(LifeCycleMinutes * 0.5))), v => _d.LifeSleepMinutes = v, nameof(LifeSleepMinutes));
+    }
+    /// <summary>アプリを閉じている間も鈴の時間を進める（既定は止める）</summary>
+    public bool LifeAdvanceWhileClosed { get => _d.LifeAdvanceWhileClosed; set => Set(_d.LifeAdvanceWhileClosed, value, v => _d.LifeAdvanceWhileClosed = v, nameof(LifeAdvanceWhileClosed)); }
+
+    public LifeCycleConfig LifeCycle => new LifeCycleConfig { CycleMinutes = LifeCycleMinutes, SleepMinutes = LifeSleepMinutes }.Validated();
+
+    /// <summary>30・60・120 分なら睡眠は 1/6 にそろえる</summary>
+    public void SetLifePreset(double minutes)
+    {
+        LifeCycleMinutes = minutes;
+        LifeSleepMinutes = Math.Round(minutes / 6);
+    }
+
+    /// <summary>今の長さが 30・60・120 分の選択肢そのものか（そうでなければ「カスタム」）</summary>
+    public bool IsLifePreset => LifeCycleConfig.PresetMinutes.Contains(LifeCycleMinutes) && LifeSleepMinutes == Math.Round(LifeCycleMinutes / 6);
+
+    /// <summary>生活の保存データを読む（なければ null）</summary>
+    public static string? LoadLifeData()
+    {
+        try { return File.Exists(LifePath) ? File.ReadAllText(LifePath) : null; }
+        catch (Exception e) { Debug.WriteLine($"[Suzu] 生活データの読み込みに失敗: {e.Message}"); return null; }
+    }
+
+    public static void SaveLifeData(string json)
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(Directory);
+            var tmp = LifePath + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, LifePath, overwrite: true);
+        }
+        catch (Exception e) { Debug.WriteLine($"[Suzu] 生活データの保存に失敗: {e.Message}"); }
     }
     /// <summary>ボール遊びをする（ときどき自分でボールを出して遊ぶ）</summary>
     public bool AllowBallPlay { get => _d.AllowBallPlay; set => Set(_d.AllowBallPlay, value, v => _d.AllowBallPlay = v, nameof(AllowBallPlay)); }
