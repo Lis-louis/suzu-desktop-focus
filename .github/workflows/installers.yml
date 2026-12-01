@@ -80,11 +80,22 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: macOS (.pkg installer)
-    # macos-15 は割り当てられずに打ち切られるようになった（2026-11）。その時点で最新の Mac を使う
-    runs-on: macos-latest
+    name: macOS (.pkg installer, ${{ matrix.os }})
+    # Mac の機械が割り当てられずに 15 分で打ち切られることがある（2026-11 に macos-15、2026-12 に macos-latest で 2 回ずつ）。
+    # 2 種類の Mac で同時に作り、どちらか 1 台でもできれば公開へ進む（両方だめなら公開しない）。
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+
+      # Package.swift が Swift 6 を使うので、入っている中で最新の Xcode を選ぶ（macos-14 の既定は古いことがある）
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
 
       - name: Test
         # エラーを Actions の画面（Annotations）にも出す
@@ -100,14 +111,15 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Suzu-macos
+          name: Suzu-${{ matrix.os }}
           path: build/Suzu-*.pkg
           if-no-files-found: error
 
   release:
     name: Publish GitHub Release
     needs: [version, windows, macos]
-    if: needs.version.outputs.release == 'true'
+    # Mac は 2 台のうち 1 台でも .pkg ができていればよい（なければ下の ls で失敗して公開しない）
+    if: always() && needs.version.outputs.release == 'true' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
