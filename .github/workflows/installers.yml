@@ -81,18 +81,19 @@ jobs:
 
   macos:
     name: macOS (.pkg installer, ${{ matrix.os }})
-    # Mac の機械が割り当てられずに 15 分で打ち切られることがある（2026-11 に macos-15、2026-12 に macos-latest で 2 回ずつ）。
-    # 2 種類の Mac で同時に作り、どちらか 1 台でもできれば公開へ進む（両方だめなら公開しない）。
+    # Mac の機械が割り当てられずに 15 分で打ち切られることがある（2026-11 に macos-15、2026-12 に macos-latest で 3 回）。
+    # Apple シリコンの Mac は混み合いやすいので、Intel の Mac（macos-15-intel）でも同時に作り、どちらか 1 台でもできれば公開へ進む
+    # （両方だめなら公開しない）。どちらでも Universal（両対応）の .pkg ができる。macos-14 は廃止されて使えない（2026-12）。
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-14]
+        os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
-      # Package.swift が Swift 6 を使うので、入っている中で最新の Xcode を選ぶ（macos-14 の既定は古いことがある）
+      # Package.swift が Swift 6 を使うので、入っている中で最新の Xcode を選ぶ（機械によって既定が古いことがある）
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
