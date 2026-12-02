@@ -171,6 +171,12 @@ public sealed class MascotSimulation
     {
         var old = Terrain;
         Terrain = next;
+        // 画面の床の高さが変わった（タスクバー・Dock が出た・隠れた、全画面になった）ら、ボールと家具も一緒に動かす
+        if (ScreenFloorsChanged(old, next))
+        {
+            Ball?.FollowScreenFloor(old, next);
+            if (old.Floors.Count > 0) World.Resnap(next);
+        }
         switch (Motion)
         {
             case Motion.Grounded g:
@@ -199,6 +205,9 @@ public sealed class MascotSimulation
         if (Terrain.Screens.Count > 0 && Terrain.ScreenContaining(Position) == null && Motion is not (Motion.Dragged or Motion.Falling))
             Rescue();
     }
+
+    internal static bool ScreenFloorsChanged(Terrain a, Terrain b) =>
+        !a.Floors.Where(f => !f.Owner.IsWindow).SequenceEqual(b.Floors.Where(f => !f.Owner.IsWindow));
 
     /// <summary>足場が動いた・消えたときの追従。見つからなければ null（＝落下）。</summary>
     private Floor? Follow(Floor f, Terrain old)

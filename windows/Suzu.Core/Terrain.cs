@@ -4,6 +4,33 @@ namespace Suzu.Core;
 public readonly record struct ScreenInfo(uint Id, RectD VisibleFrame, RectD? Frame = null)
 {
     public RectD FullFrame => Frame ?? VisibleFrame;
+
+    /// <summary>
+    /// 全画面のアプリが画面を覆っているときはタスクバー（Mac は Dock・メニューバー）が隠れるので、
+    /// 可視領域を画面全体に広げる（床が画面のいちばん下になる）。
+    /// </summary>
+    /// <param name="covering">他のアプリのウィンドウの範囲（全画面かどうかを調べる）</param>
+    public static List<ScreenInfo> ApplyingFullscreen(IEnumerable<ScreenInfo> screens, IReadOnlyList<RectD> covering)
+    {
+        var result = new List<ScreenInfo>();
+        foreach (var s in screens)
+        {
+            var full = s.FullFrame;
+            result.Add(s.VisibleFrame != full && covering.Any(r => Covers(r, s)) ? s with { VisibleFrame = full } : s);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// r が画面 s をまるごと覆っている（2 ピクセルまでの誤差は許す）。
+    /// 上端は可視領域の上まででよい（Mac 版と同じ。ノッチのある Mac では全画面がノッチの下から始まる）。
+    /// </summary>
+    internal static bool Covers(RectD r, ScreenInfo s)
+    {
+        var f = s.FullFrame;
+        return r.MinX <= f.MinX + 2 && r.MaxX >= f.MaxX - 2 && r.MinY <= f.MinY + 2
+            && r.MaxY >= Math.Min(f.MaxY, s.VisibleFrame.MaxY) - 2;
+    }
 }
 
 public readonly record struct WindowInfo(uint Id, RectD Frame);

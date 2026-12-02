@@ -30,6 +30,21 @@ public class TerrainTests
     }
 
     [Fact]
+    public void FullscreenWindowUncoversDockArea()
+    {
+        var full = new RectD(0, 0, 1600, 1000);
+        var s = new ScreenInfo(1, new RectD(0, 80, 1600, 895), full);
+        // 画面を覆うウィンドウがあれば床は画面の下端
+        Assert.Equal(full, ScreenInfo.ApplyingFullscreen([s], [full])[0].VisibleFrame);
+        // 普通の大きさのウィンドウ（最大化でもタスクバーの上まで）なら変わらない
+        Assert.Equal(s.VisibleFrame, ScreenInfo.ApplyingFullscreen([s], [new RectD(0, 80, 1600, 895)])[0].VisibleFrame);
+        // ノッチの下から始まる全画面（上端がメニューバーの下まで）も全画面とみなす
+        Assert.Equal(full, ScreenInfo.ApplyingFullscreen([s], [new RectD(0, 0, 1600, 975)])[0].VisibleFrame);
+        // 別の画面の全画面には影響されない
+        Assert.Equal(s.VisibleFrame, ScreenInfo.ApplyingFullscreen([s], [new RectD(1600, 0, 1920, 1080)])[0].VisibleFrame);
+    }
+
+    [Fact]
     public void WindowTopTooHighIsIgnored()
     {
         var w = new WindowInfo(10, new RectD(200, 200, 600, 700)); // top = 900
@@ -232,6 +247,31 @@ public class SimulationTests
         sim.Place(new PointD(500, 900));
         Run(sim, 2);
         Assert.Equal(600, sim.Position.Y, 2);
+    }
+
+    /// <summary>全画面のアプリでタスクバーが隠れたら床が画面の下まで下がり、戻るとタスクバーの上に戻る（ボール・家具も一緒）</summary>
+    [Fact]
+    public void FollowsTaskbarHiddenByFullscreenApp()
+    {
+        var full = new RectD(0, 0, 1600, 1000);
+        var withBar = new ScreenInfo(1, new RectD(0, 80, 1600, 895), full);
+        var sim = MakeSim();
+        sim.Cfg.Paused = true;
+        sim.UpdateTerrain(Terrain.Build([withBar], [], 200));
+        sim.Place(new PointD(500, 80));
+        sim.Ball = new Ball(new PointD(800, 98), 18);
+        sim.Ball.Step(1.0 / 60, sim.Terrain, 2200);
+        int desk = sim.World.Add(ObjectKind.Desk, new PointD(1200, 80), sim.Terrain);
+
+        sim.UpdateTerrain(Terrain.Build(ScreenInfo.ApplyingFullscreen([withBar], [full]), [], 200));
+        Assert.Equal(0, sim.Position.Y, 2);
+        Assert.Equal(18, sim.Ball.Position.Y, 2);
+        Assert.Equal(0, sim.World.Get(desk)!.Position.Y, 2);
+
+        sim.UpdateTerrain(Terrain.Build([withBar], [], 200));
+        Assert.Equal(80, sim.Position.Y, 2);
+        Assert.Equal(98, sim.Ball.Position.Y, 2);
+        Assert.Equal(80, sim.World.Get(desk)!.Position.Y, 2);
     }
 
     [Fact]

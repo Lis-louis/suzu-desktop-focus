@@ -91,6 +91,17 @@ public sealed class Ball
         if (terrain.Floors.Count > 0 && Position.Y < terrain.Floors.Min(f => f.Y) - 400 * s) Rescue(terrain);
     }
 
+    /// <summary>画面の床の高さが変わったとき（タスクバー・Dock が出た・隠れた）、床の上にあるボールを新しい床に載せ直す</summary>
+    public void FollowScreenFloor(Terrain old, Terrain next)
+    {
+        if (Held || old.FloorAt(Position.X, Position.Y - Radius, 2) is not { } of || of.Owner.IsWindow) return;
+        Floor? nf = null;
+        foreach (var f in next.Floors) if (f.Owner == of.Owner) { nf = f; break; }
+        if (nf is not { } n || n.Y == of.Y) return;
+        Position = Position with { Y = n.Y + Radius };
+        if (Velocity.Y < 0) Velocity = Velocity with { Y = 0 };
+    }
+
     /// <summary>下に動いたとき、底が通り抜けた床のうち一番高いもの</summary>
     private static Floor? Landing(Terrain t, double fromBottom, double toBottom, double x)
     {

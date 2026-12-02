@@ -39,6 +39,20 @@ final class TerrainTests: XCTestCase {
         XCTAssertEqual(segs[1].0, 600); XCTAssertEqual(segs[1].1, 800)
     }
 
+    func testFullscreenWindowUncoversDockArea() {
+        let full = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+        let s = ScreenInfo(id: 1, visibleFrame: CGRect(x: 0, y: 80, width: 1600, height: 895), frame: full)
+        // 画面を覆うウィンドウがあれば床は画面の下端
+        XCTAssertEqual(ScreenInfo.applyingFullscreen([s], covering: [full])[0].visibleFrame, full)
+        // 普通の大きさのウィンドウ（最大化でも Dock の上まで）なら変わらない
+        XCTAssertEqual(ScreenInfo.applyingFullscreen([s], covering: [CGRect(x: 0, y: 80, width: 1600, height: 895)])[0].visibleFrame, s.visibleFrame)
+        // ノッチの下から始まる全画面（上端がメニューバーの下まで）も全画面とみなす
+        XCTAssertEqual(ScreenInfo.applyingFullscreen([s], covering: [CGRect(x: 0, y: 0, width: 1600, height: 975)])[0].visibleFrame, full)
+        // 別の画面の全画面には影響されない
+        let other = CGRect(x: 1600, y: 0, width: 1920, height: 1080)
+        XCTAssertEqual(ScreenInfo.applyingFullscreen([s], covering: [other])[0].visibleFrame, s.visibleFrame)
+    }
+
     func testFloorBelowPicksHighest() {
         let w = WindowInfo(id: 10, frame: CGRect(x: 200, y: 200, width: 600, height: 400))
         let t = Terrain.build(screens: [screen], windows: [w], headroom: 200)
@@ -190,6 +204,30 @@ final class SimulationTests: XCTestCase {
         XCTAssertEqual(sim.activity, .falling)
         run(sim, seconds: 2)
         XCTAssertEqual(sim.position.y, 80, accuracy: 0.01)
+    }
+
+    /// 全画面のアプリで Dock が隠れたら床が画面の下まで下がり、戻ると Dock の上に戻る（ボール・家具も一緒）
+    func testFollowsDockHiddenByFullscreenApp() {
+        let full = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+        let withDock = ScreenInfo(id: 1, visibleFrame: CGRect(x: 0, y: 80, width: 1600, height: 895), frame: full)
+        let sim = makeSim()
+        sim.config.paused = true
+        sim.updateTerrain(Terrain.build(screens: [withDock], windows: [], headroom: 200))
+        sim.place(at: CGPoint(x: 500, y: 80))
+        sim.ball = Ball(center: CGPoint(x: 800, y: 98), radius: 18)
+        sim.ball?.step(1.0 / 60, terrain: sim.terrain, gravity: 2200)
+        let desk = sim.world.add(.desk, at: CGPoint(x: 1200, y: 80), terrain: sim.terrain)
+
+        let hidden = ScreenInfo.applyingFullscreen([withDock], covering: [full])
+        sim.updateTerrain(Terrain.build(screens: hidden, windows: [], headroom: 200))
+        XCTAssertEqual(sim.position.y, 0, accuracy: 0.01)
+        XCTAssertEqual(sim.ball?.position.y ?? -1, 18, accuracy: 0.01)
+        XCTAssertEqual(sim.world.object(desk)?.position.y ?? -1, 0, accuracy: 0.01)
+
+        sim.updateTerrain(Terrain.build(screens: [withDock], windows: [], headroom: 200))
+        XCTAssertEqual(sim.position.y, 80, accuracy: 0.01)
+        XCTAssertEqual(sim.ball?.position.y ?? -1, 98, accuracy: 0.01)
+        XCTAssertEqual(sim.world.object(desk)?.position.y ?? -1, 80, accuracy: 0.01)
     }
 
     func testStaysInsideScreensForLongRun() {

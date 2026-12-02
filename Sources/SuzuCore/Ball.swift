@@ -79,6 +79,15 @@ public final class Ball {
         if let lowest = terrain.floors.map(\.y).min(), position.y < lowest - 400 { rescue(terrain) }
     }
 
+    /// 画面の床の高さが変わったとき（Dock・タスクバーが出た・隠れた）、床の上にあるボールを新しい床に載せ直す
+    public func followScreenFloor(from old: Terrain, to new: Terrain) {
+        guard !held, let of = old.floor(at: position.x, y: position.y - radius, tolerance: 2),
+              case .screen = of.owner,
+              let nf = new.floors.first(where: { $0.owner == of.owner }), nf.y != of.y else { return }
+        position.y = nf.y + radius
+        if velocity.dy < 0 { velocity.dy = 0 }
+    }
+
     /// 下に動いたとき、底が通り抜けた床のうち一番高いもの
     private static func landing(_ t: Terrain, from fromBottom: CGFloat, to toBottom: CGFloat, x: CGFloat) -> Floor? {
         t.floors.filter { $0.contains(x: x) && $0.y <= fromBottom + 0.5 && $0.y >= toBottom }.max { $0.y < $1.y }

@@ -16,10 +16,9 @@ final class EnvironmentSensor {
         }
     }
 
-    /// 前面から背面の順で、通常レベルのウィンドウのみ
-    func windows() -> [WindowInfo] {
-        guard interactWithWindows,
-              let primary = NSScreen.screens.first,
+    /// 前面から背面の順で、他のアプリの通常レベルのウィンドウ（大きさの絞り込み前）
+    private func otherAppWindows() -> [WindowInfo] {
+        guard let primary = NSScreen.screens.first,
               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return [] }
         let primaryHeight = primary.frame.height
@@ -29,8 +28,7 @@ final class EnvironmentSensor {
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
                   let id = info[kCGWindowNumber as String] as? UInt32,
                   let dict = info[kCGWindowBounds as String] as? NSDictionary,
-                  let r = CGRect(dictionaryRepresentation: dict),
-                  r.width >= 160, r.height >= 100
+                  let r = CGRect(dictionaryRepresentation: dict)
             else { return nil }
             // 左上原点（CG）→ 左下原点（Cocoa）
             let cocoa = CGRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
@@ -39,6 +37,11 @@ final class EnvironmentSensor {
     }
 
     func terrain() -> Terrain {
-        Terrain.build(screens: screens(), windows: windows(), headroom: headroom)
+        let all = otherAppWindows()
+        // 全画面のアプリ（Dock とメニューバーが隠れる）が覆っている画面は、床を画面のいちばん下にする。
+        // NSScreen.visibleFrame は全画面のときも Dock の分を除いたままなので、ここで直す。
+        let shown = ScreenInfo.applyingFullscreen(screens(), covering: all.map(\.frame))
+        let windows = interactWithWindows ? all.filter { $0.frame.width >= 160 && $0.frame.height >= 100 } : []
+        return Terrain.build(screens: shown, windows: windows, headroom: headroom)
     }
 }

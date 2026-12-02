@@ -165,6 +165,11 @@ public final class MascotSimulation {
     public func updateTerrain(_ new: Terrain) {
         let old = terrain
         terrain = new
+        // 画面の床の高さが変わった（Dock・タスクバーが出た・隠れた、全画面になった）ら、ボールと家具も一緒に動かす
+        if Self.screenFloorsChanged(old, new) {
+            ball?.followScreenFloor(from: old, to: new)
+            if !old.floors.isEmpty { world.resnap(terrain: new) }
+        }
         switch motion {
         case .grounded(let f), .hanging(let f, _):
             if let nf = follow(f, old: old) {
@@ -192,6 +197,11 @@ public final class MascotSimulation {
         if terrain.screens.isEmpty == false, terrain.screen(containing: position) == nil, motion != .dragged, !airborne {
             rescue()
         }
+    }
+
+    static func screenFloorsChanged(_ a: Terrain, _ b: Terrain) -> Bool {
+        func screenFloors(_ t: Terrain) -> [Floor] { t.floors.filter { if case .screen = $0.owner { return true } else { return false } } }
+        return screenFloors(a) != screenFloors(b)
     }
 
     /// 足場が動いた・消えたときの追従。見つからなければ nil（＝落下）。

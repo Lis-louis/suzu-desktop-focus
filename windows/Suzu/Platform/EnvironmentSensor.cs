@@ -75,5 +75,29 @@ internal sealed class EnvironmentSensor
         return result;
     }
 
-    public Terrain BuildTerrain() => Terrain.Build(Screens(), Windows(), Headroom);
+    /// <summary>
+    /// いちばん手前のアプリが画面をまるごと覆っている（動画の全画面・F11・ゲームなど）とき、その範囲。
+    /// そのときタスクバーは後ろに隠れるので、その画面の床を画面のいちばん下にする。
+    /// </summary>
+    private List<RectD> FullscreenCandidates()
+    {
+        var result = new List<RectD>();
+        try
+        {
+            var h = Native.GetForegroundWindow();
+            if (h == IntPtr.Zero || !Native.IsWindowVisible(h) || Native.IsIconic(h)) return result;
+            Native.GetWindowThreadProcessId(h, out var pid);
+            if (pid == _ownPid) return result;
+            var cls = new StringBuilder(256);
+            Native.GetClassName(h, cls, cls.Capacity);
+            // デスクトップ（壁紙）も画面を覆っているので除く
+            if (IgnoredClasses.Contains(cls.ToString())) return result;
+            if (Native.GetWindowRect(h, out var r)) result.Add(ToSim(r));
+        }
+        catch (Exception e) { Debug.WriteLine(e); }
+        return result;
+    }
+
+    public Terrain BuildTerrain() =>
+        Terrain.Build(ScreenInfo.ApplyingFullscreen(Screens(), FullscreenCandidates()), Windows(), Headroom);
 }

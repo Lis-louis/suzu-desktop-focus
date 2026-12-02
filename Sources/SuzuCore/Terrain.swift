@@ -12,6 +12,26 @@ public struct ScreenInfo: Equatable, Sendable {
     public init(id: UInt32, visibleFrame: CGRect, frame: CGRect? = nil) {
         self.id = id; self.visibleFrame = visibleFrame; self.frame = frame ?? visibleFrame
     }
+
+    /// 全画面のアプリが画面を覆っているときは Dock・メニューバー（Windows はタスクバー）が隠れるので、
+    /// 可視領域を画面全体に広げる（床が画面のいちばん下になる）。
+    /// - Parameter covering: 他のアプリのウィンドウの範囲（全画面かどうかを調べる）
+    public static func applyingFullscreen(_ screens: [ScreenInfo], covering windows: [CGRect]) -> [ScreenInfo] {
+        screens.map { s in
+            guard s.visibleFrame != s.frame, windows.contains(where: { covers($0, s) }) else { return s }
+            var t = s
+            t.visibleFrame = s.frame
+            return t
+        }
+    }
+
+    /// r が画面 s をまるごと覆っている（2 ポイントまでの誤差は許す）。
+    /// 上端はメニューバーの下まででよい（ノッチのある Mac では全画面のウィンドウがノッチの下から始まる）。
+    static func covers(_ r: CGRect, _ s: ScreenInfo) -> Bool {
+        let f = s.frame
+        return r.minX <= f.minX + 2 && r.maxX >= f.maxX - 2 && r.minY <= f.minY + 2
+            && r.maxY >= min(f.maxY, s.visibleFrame.maxY) - 2
+    }
 }
 
 public struct WindowInfo: Equatable, Sendable {
