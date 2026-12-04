@@ -55,8 +55,9 @@ internal sealed class ObjectLayer : IDisposable
             w.KeepOnTop = KeepOnTop;
             w.Alpha = Alpha;
             var size = o.Kind.Size(bodyPx);
-            w.Update(o, size.Width, size.Height, ImageFor(o.Kind, (int)Math.Ceiling(size.Height)));
+            // 先に出しておく（ウィンドウができる前に描いても画面に反映されず、見えないままになる）
             if (!w.Visible) { w.Show(); created = true; }
+            w.Update(o, size.Width, size.Height, ImageFor(o.Kind, (int)Math.Ceiling(size.Height)));
         }
         return created;
     }
