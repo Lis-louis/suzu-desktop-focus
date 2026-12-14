@@ -18,7 +18,8 @@
 
 ## この Mac での作業
 
-- この Mac からは GitHub へ SSH で push できない（2026-12-01、鍵が受け付けられなかった）。push は利用者に `! git push` で頼む。
+- Louis の Mac はこの 1 台だけ（2026-12-14）。push は HTTPS で Claude が行う：
+  `GH=/Volumes/suzudeta/dev/project/lisorizon-MLX/build/tools/gh_2.106.0_macOS_arm64/bin/gh; git -c credential.helper= -c credential.helper="!$GH auth git-credential" push https://github.com/Lis-louis/suzu-desktop-focus.git main:main`
 - この Mac で Windows 版を確かめるとき：`~/.dotnet` に .NET 8 SDK を入れてある。`dotnet test windows/Suzu.Core.Tests/Suzu.Core.Tests.csproj`、
   アプリは `dotnet build windows/Suzu/Suzu.csproj -c Release -r win-x64`（`-r win-x64` がないと osx 向けになって失敗する）。
 
