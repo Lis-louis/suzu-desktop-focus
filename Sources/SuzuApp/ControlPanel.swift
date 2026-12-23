@@ -1,6 +1,28 @@
 import SwiftUI
 import SuzuCore
 
+/// 操作画面の色。文字に使う紺は、暗い外観では明るくする
+enum PanelColor {
+    static let accent = Color(red: 0.49, green: 0.58, blue: 0.85)
+    static let navy = Color(nsColor: NSColor(name: nil) { a in
+        a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(srgbRed: 0.76, green: 0.82, blue: 1, alpha: 1)
+            : NSColor(srgbRed: 0.24, green: 0.29, blue: 0.56, alpha: 1)
+    })
+}
+
+/// 設定画面の見出し（Windows 版 SettingsForm の TabControl と同じ）
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case appearance, behavior, app
+    var id: String { rawValue }
+    func title(_ L: AppLanguage) -> String {
+        switch self {
+        case .appearance: L.pick("見た目", "Appearance")
+        case .behavior: L.pick("行動と生活", "Behavior & Life")
+        case .app: L.pick("アプリ", "App")
+        }
+    }
+}
+
 /// コントロールパネルに表示する状態
 final class MascotStatus: ObservableObject {
     @Published var running = true
@@ -23,6 +45,8 @@ final class MascotStatus: ObservableObject {
     @Published var lifeState = LifeState()
     /// 置いてある物の数
     @Published var objectCount = 0
+    /// 設定画面で開いている見出し
+    @Published var settingsTab = SettingsTab.appearance
 }
 
 /// 鈴の起動・停止などをまとめた操作画面
@@ -39,8 +63,8 @@ struct ControlPanelView: View {
     var onSettings: () -> Void
     var onQuit: () -> Void
 
-    private let accent = Color(red: 0.49, green: 0.58, blue: 0.85)
-    private let navy = Color(red: 0.24, green: 0.29, blue: 0.56)
+    private let accent = PanelColor.accent
+    private let navy = PanelColor.navy
 
     var body: some View {
         let L = settings.language
@@ -74,16 +98,21 @@ struct ControlPanelView: View {
             .buttonStyle(.borderedProminent)
             .tint(status.running ? .gray : accent)
             .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
+            // 動いている間は、Return で誤って止めないようにする
+            .keyboardShortcut(status.running ? nil : .defaultAction)
 
-            HStack {
-                Button(L.pick("呼ぶ", "Call"), systemImage: "hand.wave", action: onSummon).disabled(!status.running)
-                Button(status.ballOut ? L.pick("ボールをしまう", "Put Ball Away") : L.pick("ボール", "Ball"),
-                       systemImage: "circle.circle", action: onToggleBall).disabled(!status.running)
-                Button(L.pick("話す", "Chat"), systemImage: "bubble.left", action: onConversation)
-                Button(L.pick("設定", "Settings"), systemImage: "gearshape", action: onSettings)
+            // 英語でも文字が切れないよう、2 つずつ並べる
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                GridRow {
+                    action(L.pick("呼ぶ", "Call"), "hand.wave", onSummon).disabled(!status.running)
+                    action(status.ballOut ? L.pick("ボールをしまう", "Put Ball Away") : L.pick("ボールで遊ぶ", "Play Ball"), "circle.circle", onToggleBall)
+                        .disabled(!status.running)
+                }
+                GridRow {
+                    action(L.pick("話す", "Chat"), "bubble.left", onConversation)
+                    action(L.pick("設定", "Settings"), "gearshape", onSettings)
+                }
             }
-            .frame(maxWidth: .infinity)
 
             if status.running && settings.lifeEnabled {
                 Divider()
@@ -93,7 +122,7 @@ struct ControlPanelView: View {
             Divider()
             ScaleSlider(settings: settings)
             Toggle(L.pick("自律行動を一時停止（その場でじっとする）", "Pause autonomous behavior (stay still)"), isOn: $settings.paused).disabled(!status.running)
-            Toggle(L.pick("ログイン時に起動", "Launch at login"), isOn: $settings.launchAtLogin)
+            LaunchAtLoginToggle(settings: settings)
             Toggle(L.pick("アプリ起動時にこの画面を表示", "Show this panel when the app opens"), isOn: $settings.showControlPanelOnLaunch)
 
             Divider()
@@ -107,6 +136,10 @@ struct ControlPanelView: View {
         .padding(20)
         .frame(width: 400)
     }
+
+    private func action(_ title: String, _ symbol: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) { Label(title, systemImage: symbol).frame(maxWidth: .infinity).padding(.vertical, 3) }
+    }
 }
 
 /// コントロールパネル上部の「新しいバージョン」のお知らせ
@@ -117,7 +150,7 @@ struct UpdateBanner: View {
     var body: some View {
         let L = settings.language
         HStack(spacing: 8) {
-            Image(systemName: "arrow.down.circle.fill").foregroundStyle(Color(red: 0.49, green: 0.58, blue: 0.85))
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(PanelColor.accent)
             Text(updater.describe(L)).font(.callout).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if updater.state == .ready {
@@ -125,7 +158,7 @@ struct UpdateBanner: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.86, green: 0.90, blue: 1.0).opacity(0.6)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(PanelColor.accent.opacity(0.18)))
     }
 }
 
@@ -136,7 +169,7 @@ struct LifeStatusView: View {
     var onPlace: (ObjectKind) -> Void
     var onClearObjects: () -> Void
 
-    private let accent = Color(red: 0.49, green: 0.58, blue: 0.85)
+    private let accent = PanelColor.accent
 
     var body: some View {
         let L = settings.language
@@ -174,6 +207,7 @@ struct LifeStatusView: View {
                 .fixedSize()
                 Spacer()
                 Button(L.pick("片付ける", "Clear"), systemImage: "trash", action: onClearObjects)
+                    .help(L.pick("置いた物をすべて片付ける", "Remove everything you placed"))
                     .disabled(status.objectCount == 0)
             }
             .controlSize(.small)
@@ -188,5 +222,8 @@ struct LifeStatusView: View {
             ProgressView(value: min(max(value, 0), 100), total: 100).tint(color).frame(width: 90)
             Text("\(Int(value.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 24, alignment: .trailing)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(Int(value.rounded())) / 100")
     }
 }

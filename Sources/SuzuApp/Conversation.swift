@@ -29,8 +29,8 @@ struct ConversationView: View {
             if !model.connected {
                 Text(L.pick("鈴秘書はまだ接続されていません。接続すると、ここで鈴とお話しできます。",
                             "Suzu Secretary is not connected yet. Once it is, you can chat with Suzu here."))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .padding(8).frame(maxWidth: .infinity).background(Color.blue.opacity(0.06))
+                    .font(.callout)
+                    .padding(8).frame(maxWidth: .infinity).background(PanelColor.accent.opacity(0.18))
             }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -39,6 +39,8 @@ struct ConversationView: View {
                             HStack {
                                 if !m.fromSuzu { Spacer() }
                                 Text(m.text)
+                                    // 吹き出しはいつも明るい色なので、暗い外観でも濃い字にする
+                                    .foregroundStyle(Color(white: 0.13))
                                     .padding(.horizontal, 10).padding(.vertical, 6)
                                     .background(m.fromSuzu ? Color(red: 0.86, green: 0.9, blue: 1) : Color(white: 0.93))
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -55,7 +57,7 @@ struct ConversationView: View {
             Divider()
             HStack {
                 TextField(L.pick("鈴に話しかける…", "Say something to Suzu…"), text: $model.draft).textFieldStyle(.roundedBorder).onSubmit { model.send() }
-                Button(L.pick("送信", "Send")) { model.send() }.disabled(model.draft.isEmpty)
+                Button(L.pick("送信", "Send")) { model.send() }.disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.padding(10)
         }
         .frame(minWidth: 340, minHeight: 320)

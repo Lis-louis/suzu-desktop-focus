@@ -62,6 +62,16 @@ internal class SuzuForm : Form
     {
         AutoSize = false, Height = 1, Dock = DockStyle.Fill, BackColor = Color.FromArgb(225, 225, 225), Margin = new Padding(0, 8, 0, 8),
     };
+
+    /// <summary>サインイン時の起動を変える。変えられなかったら理由を出す（チェックは Changed で本当の状態に戻る）</summary>
+    protected static void SetLaunchAtLogin(IWin32Window owner, AppSettings settings, bool value)
+    {
+        settings.LaunchAtLogin = value;
+        if (settings.LaunchAtLogin == value) return;
+        var L = settings.Language;
+        MessageBox.Show(owner, L.Pick("サインイン時の起動を変えられませんでした。もう一度試してください。", "Couldn't change the startup setting. Please try again."),
+                        L.Pick("鈴", "Suzu"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
 }
 
 /// <summary>大きさの行（ラベル・－・スライダー・＋・％）。設定画面とコントロールパネルで共通。</summary>
@@ -78,6 +88,7 @@ internal sealed class ScaleRow : FlowLayoutPanel
     };
     private readonly Button _larger = new() { Text = "+", Width = 28, Height = 26, Margin = new Padding(0, 3, 0, 0) };
     private readonly Label _value = new() { AutoSize = true, ForeColor = Color.FromArgb(90, 90, 90), Margin = new Padding(6, 8, 0, 0) };
+    private readonly Button _standard = new() { AutoSize = true, Margin = new Padding(6, 3, 0, 0) };
     private readonly ToolTip _tip = new();
     private bool _updating;
 
@@ -88,11 +99,11 @@ internal sealed class ScaleRow : FlowLayoutPanel
         WrapContents = false;
         Margin = Padding.Empty;
         _track.Width = trackWidth;
-        Controls.AddRange(new Control[] {_label, _smaller, _track, _larger, _value});
+        Controls.AddRange(new Control[] {_label, _smaller, _track, _larger, _value, _standard});
         _track.ValueChanged += (_, _) => { if (!_updating) _settings.Scale = _track.Value * AppSettings.ScaleStep; };
         _smaller.Click += (_, _) => _settings.AdjustScale(-1);
         _larger.Click += (_, _) => _settings.AdjustScale(1);
-        _value.DoubleClick += (_, _) => _settings.Scale = 1.0;
+        _standard.Click += (_, _) => _settings.Scale = 1.0;
         _settings.Changed += OnSettingsChanged;
         UpdateTexts();
     }
@@ -110,7 +121,13 @@ internal sealed class ScaleRow : FlowLayoutPanel
         _larger.Enabled = _settings.Scale < AppSettings.MaxScale;
         _tip.SetToolTip(_smaller, L.Pick("小さくする", "Smaller"));
         _tip.SetToolTip(_larger, L.Pick("大きくする", "Larger"));
-        _tip.SetToolTip(_value, L.Pick("ダブルクリックで標準の大きさ（100%）に戻す", "Double-click to reset to the standard size (100%)"));
+        _standard.Text = L.Pick("標準", "Reset");
+        _standard.Enabled = Math.Abs(_settings.Scale - 1.0) > 0.001;
+        _tip.SetToolTip(_standard, L.Pick("標準の大きさ（100%）に戻す", "Reset to the standard size (100%)"));
+        _track.AccessibleName = L.Pick("大きさ", "Size");
+        _smaller.AccessibleName = L.Pick("小さくする", "Smaller");
+        _larger.AccessibleName = L.Pick("大きくする", "Larger");
+        _standard.AccessibleName = L.Pick("標準の大きさ（100%）に戻す", "Reset to the standard size (100%)");
         _updating = false;
     }
 
@@ -195,10 +212,8 @@ internal sealed class ControlPanelForm : SuzuForm
         _settingsButton.Click += (_, _) => onSettings();
         _quit.Click += (_, _) => onQuit();
         _pause.CheckedChanged += (_, _) => { if (!_updating) _settings.Paused = _pause.Checked; };
-        _login.CheckedChanged += (_, _) => { if (!_updating) _settings.LaunchAtLogin = _login.Checked; };
+        _login.CheckedChanged += (_, _) => { if (!_updating) SetLaunchAtLogin(this, _settings, _login.Checked); };
         _showOnLaunch.CheckedChanged += (_, _) => { if (!_updating) _settings.ShowControlPanelOnLaunch = _showOnLaunch.Checked; };
-        AcceptButton = _toggle;
-
         _status.Changed += UpdateTexts;
         _settings.Changed += OnSettingsChanged;
         _updater.Changed += OnUpdateChanged;
@@ -232,9 +247,11 @@ internal sealed class ControlPanelForm : SuzuForm
         _now.Visible = _now.Text.Length > 0;
         _toggle.Text = _status.Running ? L.Pick("■  鈴を止める", "■  Stop Suzu") : L.Pick("▶  鈴を起動する", "▶  Start Suzu");
         _toggle.BackColor = _status.Running ? Color.FromArgb(142, 142, 147) : Theme.Accent;
+        // 動いている間は、Enter で誤って止めないようにする
+        AcceptButton = _status.Running ? null : _toggle;
         _summon.Text = L.Pick("呼ぶ", "Call");
         _summon.Enabled = _status.Running;
-        _ball.Text = _status.BallOut ? L.Pick("ボールをしまう", "Put Ball Away") : L.Pick("ボール", "Ball");
+        _ball.Text = _status.BallOut ? L.Pick("ボールをしまう", "Put Ball Away") : L.Pick("ボールで遊ぶ", "Play Ball");
         _ball.Enabled = _status.Running;
         _chat.Text = L.Pick("話す", "Chat");
         _settingsButton.Text = L.Pick("設定", "Settings");
@@ -252,6 +269,13 @@ internal sealed class ControlPanelForm : SuzuForm
         _life.UpdateTexts();
         ResumeLayout(true);
         _updating = false;
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // 開いた直後に「止める」が選ばれていると、Enter・Space で止まってしまう
+        if (_status.Running) _summon.Select();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -322,7 +346,11 @@ internal sealed class SettingsForm : SuzuForm
     private readonly List<string> _missingAssets;
     private readonly Label _langHeader = MakeLabel(9.5f, FontStyle.Bold, Theme.Navy);
     private readonly ComboBox _language = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
-    private readonly Label _appearanceHeader = MakeLabel(9.5f, FontStyle.Bold, Theme.Navy);
+    private readonly TabControl _tabs = new() { Dock = DockStyle.Fill, Padding = new Point(14, 6) };
+    private readonly TabPage _appearanceTab = new();
+    private readonly TabPage _behaviorTab = new();
+    private readonly TabPage _appTab = new();
+    private AppLanguage? _fittedLanguage;
     private readonly Label _opacityLabel = MakeLabel();
     private readonly TrackBar _opacity = new() { Minimum = 6, Maximum = 20, TickFrequency = 2, SmallChange = 1, LargeChange = 2, Width = 240, AutoSize = false, Height = 32 };
     private readonly Label _opacityValue = MakeLabel();
@@ -331,7 +359,7 @@ internal sealed class SettingsForm : SuzuForm
     private readonly Label _speedLabel = MakeLabel();
     private readonly TrackBar _speed = new() { Minimum = 5, Maximum = 20, TickFrequency = 5, SmallChange = 1, LargeChange = 5, Width = 240, AutoSize = false, Height = 32 };
     private readonly Label _speedValue = MakeLabel();
-    private readonly Button _reset = new() { AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(0, 4, 0, 0) };
+    private readonly Button _reset = new() { AutoSize = true, Margin = new Padding(0, 4, 0, 0) };
     private readonly Label _behaviorHeader = MakeLabel(9.5f, FontStyle.Bold, Theme.Navy);
     private readonly CheckBox _interact = MakeCheck();
     private readonly CheckBox _pause = MakeCheck();
@@ -369,11 +397,8 @@ internal sealed class SettingsForm : SuzuForm
         _status = status;
         _updater = updater;
         _missingAssets = missingAssets;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         MinimizeBox = false;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
 
         _language.Items.AddRange(new object[] { AppLanguage.Ja.DisplayName(), AppLanguage.En.DisplayName() });
         _tempNote.MaximumSize = new Size(420, 0);
@@ -395,26 +420,35 @@ internal sealed class SettingsForm : SuzuForm
         _lifeCustomRow.Controls.AddRange(new Control[] {_lifeCycleLabel, _lifeCycle, _lifeSleepLabel, _lifeSleep});
         _lifeNote.MaximumSize = new Size(420, 0);
 
-        var col = MakeColumn();
-        col.MinimumSize = new Size(460, 0);
-        col.Controls.AddRange(new Control[] {
+        // 1 枚に並べると画面より縦に長くなり、下のほうに手が届かなくなる。3 つに分け、入りきらない分はスクロールする
+        AddTab(_appearanceTab, sizeRow, opacityRow, _onTop, fpsRow, _sizeNote);
+        AddTab(_behaviorTab, _behaviorHeader, _interact, _ballPlay, _pause, speedRow, Divider(),
+               _lifeHeader, _lifeEnabled, lengthRow, _lifeCustomRow, _lifeAdvance, _lifeNote);
+        var app = new List<Control>
+        {
             _langHeader, _language, Divider(),
-            _appearanceHeader, sizeRow, opacityRow, _onTop, fpsRow, _sizeNote, Divider(),
-            _behaviorHeader, _interact, _ballPlay, _pause, speedRow, Divider(),
-            _lifeHeader, _lifeEnabled, lengthRow, _lifeCustomRow, _lifeAdvance, _lifeNote, Divider(),
-            _tempHeader, _mirror, _placeholders, _tempNote, Divider(),
             _startupHeader, _login, Divider(),
             _appHeader, _version, _autoUpdate, _updateState, _updateButton, Divider(),
-            _reset,
-        });
-        if (_missingAssets.Count > 0) col.Controls.AddRange(new Control[] {Divider(), _missingHeader, _missing});
-        Controls.Add(col);
+            _reset, Divider(),
+            _tempHeader, _mirror, _placeholders, _tempNote,
+        };
+        if (_missingAssets.Count > 0) app.AddRange(new Control[] {Divider(), _missingHeader, _missing});
+        AddTab(_appTab, app.ToArray());
+        Controls.Add(_tabs);
 
         _language.SelectedIndexChanged += (_, _) => { if (!_updating) _settings.Language = _language.SelectedIndex == 1 ? AppLanguage.En : AppLanguage.Ja; };
         _opacity.ValueChanged += (_, _) => { if (!_updating) _settings.Opacity = _opacity.Value / 20.0; };
         _onTop.CheckedChanged += (_, _) => { if (!_updating) _settings.AlwaysOnTop = _onTop.Checked; };
         _speed.ValueChanged += (_, _) => { if (!_updating) _settings.MoveSpeed = _speed.Value / 10.0; };
-        _reset.Click += (_, _) => _settings.ResetToDefaults();
+        _reset.Click += (_, _) =>
+        {
+            var L = _settings.Language;
+            var ok = MessageBox.Show(this,
+                L.Pick("見た目と行動の設定を初期値に戻しますか？\n大きさ・速さ・生活などの設定が戻ります。言語・起動・置いた物はそのままです。",
+                       "Reset appearance and behavior to defaults?\nSize, speed, daily life and similar settings go back. Language, startup and placed items stay as they are."),
+                L.Pick("鈴の設定", "Suzu Settings"), MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (ok == DialogResult.OK) _settings.ResetToDefaults();
+        };
         _fps.SelectedIndexChanged += (_, _) =>
         {
             if (!_updating && _fps.SelectedIndex >= 0 && _fps.SelectedIndex < _fpsValues.Count) _settings.FrameRate = _fpsValues[_fps.SelectedIndex];
@@ -435,7 +469,7 @@ internal sealed class SettingsForm : SuzuForm
         _pause.CheckedChanged += (_, _) => { if (!_updating) _settings.Paused = _pause.Checked; };
         _mirror.CheckedChanged += (_, _) => { if (!_updating) _settings.AllowMirroring = _mirror.Checked; };
         _placeholders.CheckedChanged += (_, _) => { if (!_updating) _settings.AllowPlaceholders = _placeholders.Checked; };
-        _login.CheckedChanged += (_, _) => { if (!_updating) _settings.LaunchAtLogin = _login.Checked; };
+        _login.CheckedChanged += (_, _) => { if (!_updating) SetLaunchAtLogin(this, _settings, _login.Checked); };
         _updateState.MaximumSize = new Size(420, 0);
         _autoUpdate.CheckedChanged += (_, _) => { if (!_updating) _settings.AutoInstallUpdates = _autoUpdate.Checked; };
         _updateButton.Click += (_, _) =>
@@ -536,7 +570,9 @@ internal sealed class SettingsForm : SuzuForm
         UpdateFpsNow();
         _langHeader.Text = L.Pick("言語", "Language");
         _language.SelectedIndex = _settings.Language == AppLanguage.En ? 1 : 0;
-        _appearanceHeader.Text = L.Pick("表示", "Appearance");
+        _appearanceTab.Text = L.Pick("見た目", "Appearance");
+        _behaviorTab.Text = L.Pick("行動と生活", "Behavior & Life");
+        _appTab.Text = L.Pick("アプリ", "App");
         _opacityLabel.Text = L.Pick("不透明度", "Opacity");
         _opacity.Value = Math.Clamp((int)Math.Round(_settings.Opacity * 20), _opacity.Minimum, _opacity.Maximum);
         _opacityValue.Text = $"{(int)Math.Round(_settings.Opacity * 100)}%";
@@ -588,9 +624,54 @@ internal sealed class SettingsForm : SuzuForm
         _login.Checked = _settings.LaunchAtLogin;
         _missingHeader.Text = L.Pick("不足している画像素材", "Missing image assets") + $" ({_missingAssets.Count})";
         _missing.Text = string.Join(L.Pick("、", ", "), _missingAssets);
+        _opacity.AccessibleName = _opacityLabel.Text;
+        _speed.AccessibleName = _speedLabel.Text;
         UpdateAppSection();
         ResumeLayout(true);
         _updating = false;
+        if (IsHandleCreated && _fittedLanguage != L) FitToContent();
+    }
+
+    /// <summary>見出しに、縦に並べた中身をスクロールできる形で入れる</summary>
+    private void AddTab(TabPage page, params Control[] controls)
+    {
+        var col = MakeColumn();
+        col.Dock = DockStyle.Top;
+        col.Controls.AddRange(controls);
+        page.BackColor = Color.White;
+        page.AutoScroll = true;
+        page.Controls.Add(col);
+        _tabs.TabPages.Add(page);
+    }
+
+    /// <summary>窓を中身の大きさに合わせる。画面に入りきらないときは画面の高さまでにして、中をスクロールする</summary>
+    private void FitToContent()
+    {
+        _fittedLanguage = _settings.Language;
+        int width = 0, height = 0;
+        foreach (TabPage page in _tabs.TabPages)
+        {
+            var size = page.Controls[0].GetPreferredSize(Size.Empty);
+            width = Math.Max(width, size.Width);
+            height = Math.Max(height, size.Height);
+        }
+        // 見出しと枠の分（表示の拡大率に合わせる）
+        double dpi = DeviceDpi / 96.0;
+        int headers = _tabs.ItemSize.Height + (int)(16 * dpi);
+        var area = Screen.FromControl(this).WorkingArea;
+        int chromeW = Width - ClientSize.Width, chromeH = Height - ClientSize.Height;
+        MinimumSize = new Size(Math.Min((int)(400 * dpi), area.Width), Math.Min((int)(320 * dpi), area.Height));
+        ClientSize = new Size(Math.Min(width + SystemInformation.VerticalScrollBarWidth + (int)(12 * dpi), area.Width - chromeW),
+                              Math.Min(height + headers, area.Height - chromeH));
+        Location = new Point(Math.Clamp(Left, area.Left, Math.Max(area.Left, area.Right - Width)),
+                             Math.Clamp(Top, area.Top, Math.Max(area.Top, area.Bottom - Height)));
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        FitToContent();
+        base.OnLoad(e);
+        CenterToScreen();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -613,7 +694,7 @@ internal sealed class ConversationForm : SuzuForm
     private readonly Label _banner = new()
     {
         Dock = DockStyle.Top, AutoSize = false, Height = 44, Padding = new Padding(8),
-        BackColor = Color.FromArgb(240, 244, 255), ForeColor = Color.DimGray, TextAlign = ContentAlignment.MiddleLeft,
+        BackColor = Color.FromArgb(240, 244, 255), ForeColor = Theme.Navy, TextAlign = ContentAlignment.MiddleLeft,
     };
     private readonly RichTextBox _log = new() { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Color.White, DetectUrls = true };
     private readonly TextBox _input = new() { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
@@ -722,6 +803,7 @@ internal sealed class LifePanel : TableLayoutPanel
     private readonly Button _food = new() { AutoSize = true };
     private readonly Button _clear = new() { AutoSize = true };
     private readonly ContextMenuStrip _foodMenu = new();
+    private AppLanguage? _foodMenuLanguage;
     private readonly Label _note = new() { AutoSize = true, ForeColor = Color.Gray, Font = Theme.UiFont(8.5f), Margin = new Padding(0, 2, 0, 0) };
     private readonly Action<ObjectKind> _onPlace;
 
@@ -776,17 +858,23 @@ internal sealed class LifePanel : TableLayoutPanel
             _bars[i].Name.Text = L.Pick(rows[i].Ja, rows[i].En);
             _bars[i].Bar.Value = (int)Math.Round(Math.Clamp(rows[i].V, 0, 100));
             _bars[i].Value.Text = ((int)Math.Round(rows[i].V)).ToString();
+            _bars[i].Bar.AccessibleName = _bars[i].Name.Text;
         }
         _desk.Text = L.Pick("机", "Desk");
         _chair.Text = L.Pick("椅子", "Chair");
         _food.Text = L.Pick("食べ物 ▾", "Food ▾");
         _clear.Text = L.Pick("片付ける", "Clear");
         _clear.Enabled = _status.ObjectCount > 0;
-        _foodMenu.Items.Clear();
-        foreach (var k in ObjectKindExtensions.Foods)
+        // 状態は毎秒変わる。そのたびに作り直すと、開いているメニューが選べなくなる
+        if (_foodMenuLanguage != L)
         {
-            var kind = k;
-            _foodMenu.Items.Add(L.ObjectName(kind), null, (_, _) => _onPlace(kind));
+            _foodMenuLanguage = L;
+            _foodMenu.Items.Clear();
+            foreach (var k in ObjectKindExtensions.Foods)
+            {
+                var kind = k;
+                _foodMenu.Items.Add(L.ObjectName(kind), null, (_, _) => _onPlace(kind));
+            }
         }
         _note.Text = L.Pick("置いた物はドラッグで動かせます。右クリックで片付けられます。", "Drag things to move them. Right-click to remove.");
     }

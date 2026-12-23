@@ -487,8 +487,17 @@ internal sealed class AppController : ApplicationContext
         UpdateStatusText();
     }
 
+    /// <summary>2 つ以上あるときは確かめてから片付ける（元に戻せないため）</summary>
     private void ClearObjects()
     {
+        int n = _sim.World.Objects.Count;
+        if (n > 1)
+        {
+            var text = L.Pick($"置いた物を {n} 個とも片付けますか？\n1 つだけ片付けるときは、その物を右クリックしてください。",
+                              $"Remove all {n} items?\nTo remove just one, right-click it.");
+            var ok = MessageBox.Show(text, L.Pick("全部片付ける", "Remove All"), MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (ok != DialogResult.OK) return;
+        }
         _sim.World.RemoveAll();
         RenderObjects();
         UpdateStatusText();

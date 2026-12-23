@@ -319,7 +319,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         if let raw = sender.representedObject as? String, let k = ObjectKind(rawValue: raw) { placeObject(k) }
     }
 
-    @objc private func clearObjects() { sim.world.removeAll(); renderObjects() }
+    /// 2 つ以上あるときは確かめてから片付ける（元に戻せないため）
+    @objc private func clearObjects() {
+        let n = sim.world.objects.count
+        if n > 1 {
+            let a = NSAlert()
+            a.messageText = L.pick("置いた物を \(n) 個とも片付けますか？", "Remove all \(n) items?")
+            a.informativeText = L.pick("1 つだけ片付けるときは、その物を右クリックしてください。", "To remove just one, right-click it.")
+            a.addButton(withTitle: L.pick("全部片付ける", "Remove All")).hasDestructiveAction = true
+            a.addButton(withTitle: L.pick("キャンセル", "Cancel"))
+            NSApp.activate()
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        sim.world.removeAll()
+        renderObjects()
+    }
 
     @objc private func removeObjectFromMenu(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? Int { sim.world.remove(id); renderObjects() }
@@ -785,6 +799,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
 
     /// 手動で確認する（結果は設定画面の「アプリ」に出る）
     @objc private func checkForUpdates() {
+        status.settingsTab = .app
         openSettings()
         updater.check(manual: true)
     }

@@ -93,12 +93,14 @@ On Windows, Suzu's icon sits in the notification area (system tray) at the right
 - **Stop / Start Suzu**: hides or shows Suzu while the app keeps running (almost no CPU while stopped).
 - **Call**: brings Suzu to the screen your mouse is on.
 - **Chat** / **Settings**: open the chat window or the settings.
-- **Size**: adjust with the slider or the − / + buttons.
+- **Size**: adjust with the slider or the − / + buttons. The reset button returns her to the standard size (100%).
 - **Pause autonomous behavior**: keeps her still where she is.
-- **Daily life** (when the daily routine is on): Suzu's time, bars for the six states, buttons to place a desk, chair or food, and a button to clear them.
+- **Daily life** (when the daily routine is on): Suzu's time, bars for the six states, buttons to place a desk, chair or food, and a button to clear them (asks first when there are two or more).
 - **Launch at login** (on Windows, "Launch when you sign in"): starts automatically (on macOS, works best with the app in `/Applications`).
 
 ### Settings
+
+Settings are split into **Appearance**, **Behavior & Life** and **App** (language, startup, updates and temporary options are under App).
 
 | Setting | What it does | Default |
 |---|---|---|
@@ -121,7 +123,7 @@ On Windows, Suzu's icon sits in the notification area (system tray) at the right
 You can also pick a size from **Size** in the right-click menu (50%, 75%, 100%, 125%, 150%, 200%, or one step larger/smaller).
 A higher frame rate looks smoother but uses a little more power. On a laptop, lower it to 60 fps or so to save battery.
 
-> The app is shown in Japanese by default. You can switch it to English in Settings → Language.
+> The app is shown in Japanese by default. You can switch it to English in Settings → App → Language.
 
 ## Build and run
 

@@ -36,6 +36,7 @@
 |---|---|
 | ボール遊び | `.claude/rules/ball.md` |
 | 生活（食事・睡眠・家具・食べ物・保存・重なり順） | `.claude/rules/life.md` |
+| 操作画面（コントロールパネル・設定・会話）・画面の書き出し | `.claude/rules/panels.md` |
 | 床の高さ（Dock・タスクバー・全画面）・画像の向き | `.claude/rules/floor-and-sprites.md` |
 | 配布・自動更新（`Updater`・`UpdateSplash`・インストーラー） | `release` スキル（`.claude/skills/release/SKILL.md`） |
 

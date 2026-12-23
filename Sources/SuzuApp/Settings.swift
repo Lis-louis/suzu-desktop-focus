@@ -5,7 +5,7 @@ import SuzuCore
 
 /// ユーザー設定（UserDefaults に保存）
 final class AppSettings: ObservableObject {
-    private let d = UserDefaults.standard
+    private let d: UserDefaults = Snapshot.folder == nil ? .standard : UserDefaults(suiteName: "local.suzu.snapshot")!
 
     /// 鈴の大きさ（1.0 = 標準）。範囲外や半端な値は丸める。
     @Published var scale: Double {
@@ -84,13 +84,24 @@ final class AppSettings: ObservableObject {
     @Published var showControlPanelOnLaunch: Bool { didSet { d.set(showControlPanelOnLaunch, forKey: "showControlPanelOnLaunch") } }
     /// 表示言語（既定は日本語）
     @Published var language: AppLanguage { didSet { d.set(language.rawValue, forKey: "language") } }
+    /// 「ログイン時に起動」を変えられなかった
+    @Published private(set) var launchAtLoginFailed = false
+    private var syncingLogin = false
     @Published var launchAtLogin: Bool {
         didSet {
-            guard launchAtLogin != oldValue else { return }
+            guard launchAtLogin != oldValue, !syncingLogin else { return }
+            launchAtLoginFailed = false
             do {
                 if launchAtLogin { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             } catch {
                 NSLog("[Suzu] ログイン項目の変更に失敗: \(error.localizedDescription)（.app として起動している必要があります）")
+                // 変えられなかったら、スイッチを本当の状態に戻して知らせる
+                DispatchQueue.main.async { [self] in
+                    syncingLogin = true
+                    launchAtLogin = SMAppService.mainApp.status == .enabled
+                    syncingLogin = false
+                    launchAtLoginFailed = true
+                }
             }
         }
     }
@@ -170,100 +181,119 @@ struct SettingsView: View {
     @ObservedObject var status: MascotStatus
     @ObservedObject var updater: Updater
     let missingAssets: [String]
+    @State private var confirmReset = false
 
     var body: some View {
         let L = settings.language
-        Form {
-            Section(L.pick("言語", "Language")) {
-                Picker(L.pick("表示言語", "Display language"), selection: $settings.language) {
-                    ForEach(AppLanguage.allCases) { Text($0.displayName).tag($0) }
-                }
+        VStack(spacing: 0) {
+            Picker(L.pick("設定の種類", "Settings category"), selection: $status.settingsTab) {
+                ForEach(SettingsTab.allCases) { Text($0.title(L)).tag($0) }
             }
-            Section {
-                ScaleSlider(settings: settings)
-                HStack {
-                    Text(L.pick("不透明度", "Opacity"))
-                    Slider(value: $settings.opacity, in: AppSettings.opacityRange, step: 0.05)
-                    Text("\(Int((settings.opacity * 100).rounded()))%").monospacedDigit().frame(width: 44, alignment: .trailing)
-                }
-                Toggle(L.pick("ほかのウィンドウより手前に表示", "Keep above other windows"), isOn: $settings.alwaysOnTop)
-                Picker(L.pick("フレームレート", "Frame rate"), selection: $settings.frameRate) {
-                    Text(L.pick("モニターに合わせる（\(status.refreshRate)Hz）", "Match monitor (\(status.refreshRate) Hz)")).tag(0)
-                    ForEach(frameRateChoices, id: \.self) { Text("\($0) fps").tag($0) }
-                }
-                LabeledContent(L.pick("いまの表示", "Currently")) {
-                    Text(status.running
-                         ? L.pick("\(status.measuredFPS) fps（鈴のいるモニター：\(status.refreshRate)Hz）", "\(status.measuredFPS) fps (Suzu's monitor: \(status.refreshRate) Hz)")
-                         : L.pick("停止中", "Stopped"))
-                        .monospacedDigit().foregroundStyle(.secondary)
-                }
-            } header: {
-                Text(L.pick("表示", "Appearance"))
-            } footer: {
-                Text(L.pick("鈴の上で ⌘ を押しながらスクロールしても大きさを変えられます。フレームレートは高いほど動きがなめらかになりますが、電力を少し多く使います。",
-                            "You can also resize Suzu by scrolling over Suzu while holding ⌘. A higher frame rate makes movement smoother but uses a little more power."))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section(L.pick("行動", "Behavior")) {
-                Toggle(L.pick("ウィンドウの上に乗る・飛び降りる", "Climb onto and jump off windows"), isOn: $settings.interactWithWindows)
-                Toggle(L.pick("ボール遊びをする（ときどき自分でボールを出して遊びます）", "Play with a ball (sometimes brings one out on her own)"), isOn: $settings.allowBallPlay)
-                Toggle(L.pick("自律行動を一時停止", "Pause autonomous behavior"), isOn: $settings.paused)
-                HStack {
-                    Text(L.pick("動く速さ", "Movement speed"))
-                    Slider(value: $settings.moveSpeed, in: AppSettings.speedRange, step: 0.1)
-                    Text(String(format: "×%.1f", settings.moveSpeed)).monospacedDigit().frame(width: 44, alignment: .trailing)
-                }
-            }
-            LifeSettingsSection(settings: settings, status: status)
-            Section {
-                Toggle(L.pick("左向きに右向き画像を反転して使う（仮）", "Mirror the right-facing image for the left (temporary)"), isOn: $settings.allowMirroring)
-                Toggle(L.pick("素材が未完成の行動も試す（立ち姿＋吹き出しで代用）", "Try behaviors with unfinished assets (standing pose + bubble)"), isOn: $settings.allowPlaceholders)
-            } header: {
-                Text(L.pick("素材が揃うまでの暫定設定", "Temporary options until the assets are ready"))
-            } footer: {
-                Text(L.pick("反転すると髪飾りが反対側に移るため、デザイン資料とは異なります。既定ではオフです。",
-                            "Mirroring moves the hair ornament to the other side, which differs from the character sheets. Off by default."))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section(L.pick("起動", "Startup")) {
-                Toggle(L.pick("ログイン時に起動", "Launch at login"), isOn: $settings.launchAtLogin)
-            }
-            Section {
-                LabeledContent(L.pick("バージョン", "Version"), value: updater.current.description)
-                HStack {
-                    let note = updater.describe(L)
-                    Text(note.isEmpty ? L.pick("新しいバージョンは自動で確認し、ダウンロードします。", "New versions are checked for and downloaded automatically.") : note)
-                        .font(.callout).foregroundStyle(.secondary)
-                    Spacer()
-                    if updater.state == .ready {
-                        Button(L.pick("インストール…", "Install…")) { updater.install() }
-                    } else {
-                        Button(L.pick("アップデートを確認", "Check for Updates")) { updater.check(manual: true) }
-                            .disabled(updater.state == .checking || updater.state == .downloading)
+            .pickerStyle(.segmented).labelsHidden()
+            .padding(.horizontal, 20).padding(.top, 12)
+            Form {
+                switch status.settingsTab {
+                case .appearance:
+                    Section {
+                        ScaleSlider(settings: settings)
+                        HStack {
+                            Text(L.pick("不透明度", "Opacity"))
+                            Slider(value: $settings.opacity, in: AppSettings.opacityRange, step: 0.05).accessibilityLabel(L.pick("不透明度", "Opacity"))
+                            Text("\(Int((settings.opacity * 100).rounded()))%").monospacedDigit().frame(width: 44, alignment: .trailing)
+                        }
+                        Toggle(L.pick("ほかのウィンドウより手前に表示", "Keep above other windows"), isOn: $settings.alwaysOnTop)
+                        Picker(L.pick("フレームレート", "Frame rate"), selection: $settings.frameRate) {
+                            Text(L.pick("モニターに合わせる（\(status.refreshRate)Hz）", "Match monitor (\(status.refreshRate) Hz)")).tag(0)
+                            ForEach(frameRateChoices, id: \.self) { Text("\($0) fps").tag($0) }
+                        }
+                        LabeledContent(L.pick("いまの表示", "Currently")) {
+                            Text(status.running
+                                 ? L.pick("\(status.measuredFPS) fps（鈴のいるモニター：\(status.refreshRate)Hz）", "\(status.measuredFPS) fps (Suzu's monitor: \(status.refreshRate) Hz)")
+                                 : L.pick("停止中", "Stopped"))
+                                .monospacedDigit().foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        Text(L.pick("表示", "Appearance"))
+                    } footer: {
+                        Text(L.pick("鈴の上で ⌘ を押しながらスクロールしても大きさを変えられます。フレームレートは高いほど動きがなめらかになりますが、電力を少し多く使います。",
+                                    "You can also resize Suzu by scrolling over Suzu while holding ⌘. A higher frame rate makes movement smoother but uses a little more power."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                case .behavior:
+                    Section(L.pick("行動", "Behavior")) {
+                        Toggle(L.pick("ウィンドウの上に乗る・飛び降りる", "Climb onto and jump off windows"), isOn: $settings.interactWithWindows)
+                        Toggle(L.pick("ボール遊びをする（ときどき自分でボールを出して遊びます）", "Play with a ball (sometimes brings one out on her own)"), isOn: $settings.allowBallPlay)
+                        Toggle(L.pick("自律行動を一時停止", "Pause autonomous behavior"), isOn: $settings.paused)
+                        HStack {
+                            Text(L.pick("動く速さ", "Movement speed"))
+                            Slider(value: $settings.moveSpeed, in: AppSettings.speedRange, step: 0.1).accessibilityLabel(L.pick("動く速さ", "Movement speed"))
+                            Text(String(format: "×%.1f", settings.moveSpeed)).monospacedDigit().frame(width: 44, alignment: .trailing)
+                        }
+                    }
+                    LifeSettingsSection(settings: settings, status: status)
+                case .app:
+                    Section(L.pick("言語", "Language")) {
+                        Picker(L.pick("表示言語", "Display language"), selection: $settings.language) {
+                            ForEach(AppLanguage.allCases) { Text($0.displayName).tag($0) }
+                        }
+                    }
+                    Section(L.pick("起動", "Startup")) {
+                        LaunchAtLoginToggle(settings: settings)
+                    }
+                    Section {
+                        LabeledContent(L.pick("バージョン", "Version"), value: updater.current.description)
+                        HStack {
+                            let note = updater.describe(L)
+                            Text(note.isEmpty ? L.pick("新しいバージョンは自動で確認し、ダウンロードします。", "New versions are checked for and downloaded automatically.") : note)
+                                .font(.callout).foregroundStyle(.secondary)
+                            Spacer()
+                            if updater.state == .ready {
+                                Button(L.pick("インストール…", "Install…")) { updater.install() }
+                            } else {
+                                Button(L.pick("アップデートを確認", "Check for Updates")) { updater.check(manual: true) }
+                                    .disabled(updater.state == .checking || updater.state == .downloading)
+                            }
+                        }
+                    } header: {
+                        Text(L.pick("アプリ", "App"))
+                    } footer: {
+                        if !updater.enabled {
+                            Text(L.pick("開発中の起動（swift run）ではアップデートを確認しません。", "Updates aren't checked when running from source (swift run)."))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Section {
+                        HStack {
+                            Spacer()
+                            Button(L.pick("見た目と行動の設定を初期値に戻す", "Reset appearance and behavior to defaults")) { confirmReset = true }
+                        }
+                    }
+                    Section {
+                        Toggle(L.pick("左向きに右向き画像を反転して使う（仮）", "Mirror the right-facing image for the left (temporary)"), isOn: $settings.allowMirroring)
+                        Toggle(L.pick("素材が未完成の行動も試す（立ち姿＋吹き出しで代用）", "Try behaviors with unfinished assets (standing pose + bubble)"), isOn: $settings.allowPlaceholders)
+                    } header: {
+                        Text(L.pick("素材が揃うまでの暫定設定", "Temporary options until the assets are ready"))
+                    } footer: {
+                        Text(L.pick("反転すると髪飾りが反対側に移るため、デザイン資料とは異なります。既定ではオフです。",
+                                    "Mirroring moves the hair ornament to the other side, which differs from the character sheets. Off by default."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !missingAssets.isEmpty {
+                        Section(L.pick("不足している画像素材", "Missing image assets") + " (\(missingAssets.count))") {
+                            Text(missingAssets.joined(separator: L.pick("、", ", "))).font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
                     }
                 }
-            } header: {
-                Text(L.pick("アプリ", "App"))
-            } footer: {
-                if !updater.enabled {
-                    Text(L.pick("開発中の起動（swift run）ではアップデートを確認しません。", "Updates aren't checked when running from source (swift run)."))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
-            Section {
-                HStack {
-                    Spacer()
-                    Button(L.pick("見た目と行動の設定を初期値に戻す", "Reset appearance and behavior to defaults")) { settings.resetToDefaults() }
-                }
-            }
-            if !missingAssets.isEmpty {
-                Section(L.pick("不足している画像素材", "Missing image assets") + " (\(missingAssets.count))") {
-                    Text(missingAssets.joined(separator: L.pick("、", ", "))).font(.caption).foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-            }
+            .formStyle(.grouped)
         }
-        .formStyle(.grouped)
+        .confirmationDialog(L.pick("見た目と行動の設定を初期値に戻しますか？", "Reset appearance and behavior to defaults?"), isPresented: $confirmReset) {
+            Button(L.pick("初期値に戻す", "Reset"), role: .destructive) { settings.resetToDefaults() }
+        } message: {
+            Text(L.pick("大きさ・速さ・生活などの設定が戻ります。言語・起動・置いた物はそのままです。",
+                        "Size, speed, daily life and similar settings go back. Language, startup and placed items stay as they are."))
+        }
         .onAppear { status.settingsVisible = true }
         .onDisappear { status.settingsVisible = false }
         // 中身はスクロールする Form なので、高さを決めておかないとウィンドウが潰れて（タイトルバーだけになって）しまう
@@ -292,18 +322,36 @@ struct ScaleSlider: View {
             Text(L.pick("大きさ", "Size"))
             Button { settings.adjustScale(by: -1) } label: { Image(systemName: "minus") }
                 .buttonStyle(.borderless).disabled(settings.scale <= AppSettings.scaleRange.lowerBound)
-                .help(L.pick("小さくする", "Smaller"))
+                .help(L.pick("小さくする", "Smaller")).accessibilityLabel(L.pick("小さくする", "Smaller"))
             Slider(value: $settings.scale, in: AppSettings.scaleRange, step: AppSettings.scaleStep)
+                .accessibilityLabel(L.pick("大きさ", "Size"))
             Button { settings.adjustScale(by: 1) } label: { Image(systemName: "plus") }
                 .buttonStyle(.borderless).disabled(settings.scale >= AppSettings.scaleRange.upperBound)
-                .help(L.pick("大きくする", "Larger"))
+                .help(L.pick("大きくする", "Larger")).accessibilityLabel(L.pick("大きくする", "Larger"))
             Text("\(Int((settings.scale * 100).rounded()))%").monospacedDigit().frame(width: 44, alignment: .trailing)
-        }
-        .contextMenu {
-            Button(L.pick("標準の大きさに戻す", "Reset to standard size")) { settings.scale = 1.0 }
+            Button { settings.scale = 1.0 } label: { Image(systemName: "arrow.counterclockwise") }
+                .buttonStyle(.borderless).disabled(settings.scale == 1.0)
+                .help(L.pick("標準の大きさ（100%）に戻す", "Reset to the standard size (100%)"))
+                .accessibilityLabel(L.pick("標準の大きさ（100%）に戻す", "Reset to the standard size (100%)"))
         }
     }
 }
+
+/// 「ログイン時に起動」（設定画面・コントロールパネル共通）。変えられなかったときは理由を出す
+struct LaunchAtLoginToggle: View {
+    @ObservedObject var settings: AppSettings
+
+    var body: some View {
+        let L = settings.language
+        Toggle(L.pick("ログイン時に起動", "Launch at login"), isOn: $settings.launchAtLogin)
+        if settings.launchAtLoginFailed {
+            Text(L.pick("変えられませんでした。「アプリケーション」に入れた鈴から、もう一度試してください。",
+                        "Couldn't change this. Try again from the copy of Suzu in your Applications folder."))
+                .font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 
 /// 設定画面の「生活」の欄
 struct LifeSettingsSection: View {
