@@ -382,7 +382,7 @@ internal sealed class SettingsForm : SuzuForm
     private readonly Label _startupHeader = MakeLabel(9.5f, FontStyle.Bold, Theme.Navy);
     private readonly CheckBox _login = MakeCheck();
     private readonly Label _missingHeader = MakeLabel(9.5f, FontStyle.Bold, Theme.Navy);
-    private readonly TextBox _missing = new() { ReadOnly = true, Multiline = true, BorderStyle = BorderStyle.None, BackColor = Color.White, Width = 420, Height = 48, ForeColor = Color.Gray };
+    private readonly Label _missing = MakeLabel(8.5f, color: Color.Gray);
     private readonly Label _appHeader = MakeLabel(9.5f, FontStyle.Bold, Theme.Navy);
     private readonly Label _version = MakeLabel();
     private readonly Label _updateState = MakeLabel(8.5f);
@@ -402,6 +402,7 @@ internal sealed class SettingsForm : SuzuForm
 
         _language.Items.AddRange(new object[] { AppLanguage.Ja.DisplayName(), AppLanguage.En.DisplayName() });
         _tempNote.MaximumSize = new Size(420, 0);
+        _missing.MaximumSize = new Size(420, 0);
 
         var sizeRow = new ScaleRow(settings, 240);
         _sizeNote.MaximumSize = new Size(420, 0);
@@ -693,7 +694,7 @@ internal sealed class ConversationForm : SuzuForm
     private readonly AppSettings _settings;
     private readonly Label _banner = new()
     {
-        Dock = DockStyle.Top, AutoSize = false, Height = 44, Padding = new Padding(8),
+        Dock = DockStyle.Top, AutoSize = false, Height = 60, Padding = new Padding(8),
         BackColor = Color.FromArgb(240, 244, 255), ForeColor = Theme.Navy, TextAlign = ContentAlignment.MiddleLeft,
     };
     private readonly RichTextBox _log = new() { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Color.White, DetectUrls = true };
@@ -720,6 +721,8 @@ internal sealed class ConversationForm : SuzuForm
         Controls.Add(logHost);
         Controls.Add(bottom);
         Controls.Add(_banner);
+        // 開いたらすぐ書けるように、入力の欄を選んでおく
+        ActiveControl = _input;
 
         _send.Click += (_, _) => Send();
         _input.KeyDown += (_, e) =>
