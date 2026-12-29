@@ -241,17 +241,15 @@ struct SettingsView: View {
                         LaunchAtLoginToggle(settings: settings)
                     }
                     Section {
-                        LabeledContent(L.pick("バージョン", "Version"), value: updater.current.description)
+                        LabeledContent(L.pick("バージョン", "Version"), value: updater.current)
                         HStack {
-                            let note = updater.describe(L)
-                            Text(note.isEmpty ? L.pick("新しいバージョンは自動で確認し、ダウンロードします。", "New versions are checked for and downloaded automatically.") : note)
+                            Text(updater.ready.map { updater.describe($0, L) } ?? L.pick("新しいバージョンは自動で確認し、ダウンロードします。", "New versions are checked for and downloaded automatically."))
                                 .font(.callout).foregroundStyle(.secondary)
                             Spacer()
-                            if updater.state == .ready {
-                                Button(L.pick("インストール…", "Install…")) { updater.install() }
+                            if updater.ready != nil {
+                                Button(L.pick("更新する", "Update")) { updater.install() }
                             } else {
-                                Button(L.pick("アップデートを確認", "Check for Updates")) { updater.check(manual: true) }
-                                    .disabled(updater.state == .checking || updater.state == .downloading)
+                                Button(L.pick("アップデートを確認", "Check for Updates")) { updater.check() }.disabled(!updater.enabled)
                             }
                         }
                     } header: {

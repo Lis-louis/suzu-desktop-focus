@@ -48,32 +48,19 @@ description: デスクトップの鈴（suzu-desktop-focus）の新しい版を�
 - 設定画面の「アプリ」欄にバージョンと「アップデートを確認」。
 - バージョン比較と Release の JSON の読み取りは `windows/Suzu.Core/Release.cs`（テストは `CoreTests.cs` の `ReleaseTests`）。
 
-### Mac 版（0.3.0 で導入・実機での確認がまだ）
+### Mac 版（0.7.0 から Sparkle）
 
-- `Sources/SuzuApp/Updater.swift`。Windows 版と同じく起動 10 秒後と 3 時間ごとに releases/latest を確認し、
-  `Suzu-*.pkg` を `~/Library/Caches/jp.suzu.desktop/Updates` に裏でダウンロード（大きさと SHA-256 を CryptoKit で確認）。
+- `Sources/SuzuApp/Updater.swift`。Sparkle 2 が、Release の `appcast.xml` を起動 10 秒後と 3 時間ごとに見て、`Suzu-<v>-mac.zip` を裏でダウンロードする。
   `.app` として起動しているときだけ（`swift run` では確認しない）。
-- `/Applications` への書き込みに管理者パスワードが要るので、画面なしでは入れ替えない。
-  「アップデートをインストール」で `NSWorkspace.shared.open(pkg)` → インストーラーが開く。
-  `packaging/macos/scripts/preinstall`（鈴を終了）と `postinstall`（ログイン中のユーザーで起動し直す）で入れ替わる。
-- 知らせ方：鈴の吹き出し ＋ メニューバーのメニュー先頭に「アップデートをインストール（v）…」＋
-  コントロールパネル上部のお知らせ（`UpdateBanner`）。アプリメニューに「アップデートを確認…」。設定画面に「アプリ」セクション。
-- バージョン比較・JSON の読み取りは `Sources/SuzuCore/Release.swift`（Windows の `Release.cs` と同じ内容）、テストは `ReleaseTests`。
-- Windows 上で書き、GitHub Actions の Mac（macos-15）で `swift test` とアプリのビルドが通ることまで確認した（PR #4）。
-
-## Mac でやること（次に Mac で作業するとき）
-
-0.3.0 から Mac 版にも自動更新が入ったが、**実機ではまだ一度も動かしていない**。次の版（0.4.0 など）を出したときに、
-0.3.0 の入った Mac で次を確かめる：
-
-- 起動して 10 秒ほどで鈴の吹き出しが出て、メニューに「アップデートをインストール」が出るか
-  （設定 →「アプリ」→「アップデートを確認」でもよい）。
-- 署名・公証していない .pkg を開いたとき、Gatekeeper に止められないか
-  （URLSession のダウンロードには通常 quarantine が付かないはずだが、実機で確かめる）。
-  止められるなら、Developer ID で署名・公証するか（`scripts/build_pkg.sh` の `APP_SIGN_IDENTITY` など）、
-  Sparkle（SwiftPM で入る。appcast と EdDSA 署名が必要）を検討する。
-- インストール後に postinstall で鈴が起動し直すこと、設定（UserDefaults）が引き継がれること。
-- 問題がなければこの節を消し、上の見出しの「実機での確認がまだ」を外す。
+- 知らせ方：鈴の吹き出し ＋ メニュー先頭とコントロールパネル上部の「更新する」。押すと入れ替えて起動し直す。押さずに終了しても入れ替わる。
+  `.pkg` で入れたアプリは管理者の持ち物なので、Sparkle が画面を出してパスワードを求める。
+- **Release が公開されたら必ず `scripts/publish_mac_update.sh` を動かす**。GitHub が作った ZIP を手元の鍵で署名し、`appcast.xml` を Release に足す。
+  忘れると Mac 版に更新が届かない。鍵は外付け SSD の `dev/devtools/mac-app-update-key/`（キャンパスハブと共通）。git・GitHub・記録に中身を書かない。
+  なくすと、入れてある Mac 版に更新を届けられなくなる。
+- 比べるのは `CFBundleVersion`（組み立てた UTC の日時）。手で決めた小さい番号に変えない。
+- 試すとき：`SUZU_FEED`・`SUZU_FEED_KEY` を渡して `scripts/build_app.sh` で組み立てると、手元の見本の更新を使える。
+  `-installUpdateWhenReady YES` を付けて開くと、準備ができしだい入れ替える。
+- 0.6.2 までの Mac 版は、Release の `Suzu-*.pkg` を開く古いやり方で、最初の 1 回だけ入れ替わる。`.pkg` も出し続けること。
 
 ほか：
 - 0.2.0 以前の Mac 版には自動更新がないので、その利用者は 0.3.0 を一度だけ手で入れ直す必要がある（README に記載済み）。

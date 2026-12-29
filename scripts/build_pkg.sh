@@ -97,4 +97,7 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
     xcrun stapler staple "$OUT"
 fi
 
-echo "built: $OUT"
+# 自動更新で使う ZIP（中身は .pkg と同じアプリ）
+ZIP="build/Suzu-$VERSION-mac.zip"
+rm -f "$ZIP"; ditto -c -k --keepParent "$APP" "$ZIP"
+echo "built: $OUT $ZIP"

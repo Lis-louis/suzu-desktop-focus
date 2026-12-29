@@ -109,13 +109,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
 
     /// 自動更新：新しい版がダウンロードできたら、メニューに出して鈴の吹き出しで知らせる
     private func setupUpdater() {
-        updater.$state.removeDuplicates().dropFirst().sink { [weak self] _ in
+        updater.$ready.removeDuplicates().dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.rebuildMenu() }
         }.store(in: &cancellables)
-        updater.onReady = { [weak self] in
-            guard let self, self.status.running, let v = self.updater.release?.version else { return }
-            self.bubble.show(self.L.pick("新しいバージョン \(v) が届きました。メニューの「アップデートをインストール」から入れ替えられます。",
-                                         "Version \(v) has arrived. Choose \"Install Update\" from the menu."),
+        updater.onReady = { [weak self] v in
+            guard let self, self.status.running else { return }
+            self.bubble.show(self.L.pick("新しいバージョン \(v) が届きました。メニューの「更新する」を押すと入れ替えます。",
+                                         "Version \(v) has arrived. Choose \"Update\" from the menu."),
                              above: self.spriteRectOnScreen(), seconds: 8)
         }
         updater.start()
@@ -662,8 +662,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
 
     private func makeMenu() -> NSMenu {
         let m = NSMenu()
-        if updater.state == .ready, let v = updater.release?.version {
-            m.addItem(withTitle: L.pick("アップデートをインストール（\(v)）…", "Install Update (\(v))…"), action: #selector(installUpdate), keyEquivalent: "").target = self
+        if let v = updater.ready {
+            m.addItem(withTitle: L.pick("更新する（\(v)）", "Update (\(v))"), action: #selector(installUpdate), keyEquivalent: "").target = self
             m.addItem(.separator())
         }
         m.addItem(withTitle: status.running ? L.pick("鈴を止める", "Stop Suzu") : L.pick("鈴を起動する", "Start Suzu"), action: #selector(toggleRunning), keyEquivalent: "").target = self
@@ -797,11 +797,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MascotViewDelegate, Ba
         conversationWindow?.makeKeyAndOrderFront(nil)
     }
 
-    /// 手動で確認する（結果は設定画面の「アプリ」に出る）
+    /// 手動で確認する（準備ができていれば、設定画面の「アプリ」に「更新する」が出る）
     @objc private func checkForUpdates() {
         status.settingsTab = .app
         openSettings()
-        updater.check(manual: true)
+        updater.check()
     }
 
     @objc private func quit() { NSApp.terminate(nil) }

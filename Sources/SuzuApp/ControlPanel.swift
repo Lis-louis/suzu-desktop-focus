@@ -82,8 +82,8 @@ struct ControlPanelView: View {
                 Spacer()
             }
 
-            if updater.state == .downloading || updater.state == .ready {
-                UpdateBanner(updater: updater, settings: settings)
+            if let version = updater.ready {
+                UpdateBanner(updater: updater, settings: settings, version: version)
             }
 
             if status.running && !status.activityText.isEmpty {
@@ -146,16 +146,15 @@ struct ControlPanelView: View {
 struct UpdateBanner: View {
     @ObservedObject var updater: Updater
     @ObservedObject var settings: AppSettings
+    let version: String
 
     var body: some View {
         let L = settings.language
         HStack(spacing: 8) {
             Image(systemName: "arrow.down.circle.fill").foregroundStyle(PanelColor.accent)
-            Text(updater.describe(L)).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text(updater.describe(version, L)).font(.callout).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if updater.state == .ready {
-                Button(L.pick("インストール…", "Install…")) { updater.install() }
-            }
+            Button(L.pick("更新する", "Update")) { updater.install() }
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(PanelColor.accent.opacity(0.18)))
