@@ -1,0 +1,26 @@
+name: "不具合の報告"
+description: "うまく動かないこと"
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "だれでも見られます。個人の情報（画面の写真に写ったものも）は書かないでください。安全にかかわる不具合は「Security」から知らせてください。"
+  - type: input
+    id: version
+    attributes: { label: "鈴 Suzu の版", placeholder: "0.7.0" }
+    validations: { required: true }
+  - type: dropdown
+    id: os
+    attributes: { label: 環境, options: ["Mac", "Windows"] }
+    validations: { required: true }
+  - type: dropdown
+    id: kind
+    attributes: { label: どこで, options: ["鈴の動き", "生活・家具・ボール", "操作画面・設定", "インストールと更新", "そのほか"] }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: "起きたことと、そこまでの手順" }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: どうなってほしかったか }

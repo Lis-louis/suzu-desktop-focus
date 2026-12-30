@@ -1,0 +1,26 @@
+name: "Report a problem (English)"
+description: "Something does not work"
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Anyone can read this. Do not include personal information (check your screenshots too). Report security problems from \"Security\"."
+  - type: input
+    id: version
+    attributes: { label: "鈴 Suzu version", placeholder: "0.7.0" }
+    validations: { required: true }
+  - type: dropdown
+    id: os
+    attributes: { label: System, options: ["Mac", "Windows"] }
+    validations: { required: true }
+  - type: dropdown
+    id: kind
+    attributes: { label: Where, options: ["How Suzu moves", "Daily life / furniture / ball", "Control Panel and settings", "Installing and updating", "Other"] }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: "What happened, and the steps before it" }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: What you expected }

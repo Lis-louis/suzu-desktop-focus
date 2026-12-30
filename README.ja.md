@@ -37,13 +37,12 @@
 
 ## インストール
 
-インストーラーは**このリポジトリの一番上のフォルダ**に置いてあります。お使いの OS のものをダウンロードしてください。
-0.2.0 以降の最新版は [Releases](https://github.com/Lis-louis/suzu-desktop-focus/releases/latest) にあります（Windows は `SuzuSetup-<バージョン>-x64.exe`、macOS は `Suzu-<バージョン>.pkg`）。
-
-| OS | ファイル | ダウンロード |
+| お使いのパソコン | ダウンロード | 大きさ |
 |---|---|---|
-| macOS | [`Suzu-0.1.0.pkg`](Suzu-0.1.0.pkg) | [直接ダウンロード](https://github.com/Lis-louis/suzu-desktop-focus/raw/main/Suzu-0.1.0.pkg) |
-| Windows | [`SuzuSetup-0.1.0.exe`](SuzuSetup-0.1.0.exe) | [直接ダウンロード](https://github.com/Lis-louis/suzu-desktop-focus/raw/main/SuzuSetup-0.1.0.exe) |
+| Mac（macOS 14 以降、Apple シリコン・Intel） | [**Suzu-0.7.0.pkg**](https://github.com/Lis-louis/suzu-desktop-focus/releases/download/v0.7.0/Suzu-0.7.0.pkg) | 約 4 MB |
+| Windows 10（1809 以降）・11（64ビット） | [**SuzuSetup-0.7.0-x64.exe**](https://github.com/Lis-louis/suzu-desktop-focus/releases/download/v0.7.0/SuzuSetup-0.7.0-x64.exe) | 約 63 MB |
+
+[変わった点を見る](https://github.com/Lis-louis/suzu-desktop-focus/releases/latest) ・ [前の版を見る](https://github.com/Lis-louis/suzu-desktop-focus/releases)
 
 - **macOS**：`.pkg` を開き、案内に従ってインストールします（ようこそ → 使用許諾 → インストール）。「アプリケーション」に Suzu.app が入り、完了すると鈴が起動します。
 - **Windows**：`.exe` を実行し、セットアップウィザードの案内に従います（使用許諾 → インストール先 → デスクトップアイコン・サインイン時の起動〈既定でオン〉 → インストール）。自分のユーザー用にインストールするので、管理者権限は不要です。
@@ -53,6 +52,8 @@
 > インストーラーはまだコード署名していないため、初回に OS の警告が出ることがあります。
 > macOS：.pkg が開けないときは **システム設定 → プライバシーとセキュリティ** で「このまま開く」をクリック。
 > Windows：SmartScreen が出たときは **詳細情報 → 実行** をクリック。
+
+正しいファイルか確かめたいときは、Mac は `shasum -a 256 ファイル名`、Windows は PowerShell の `Get-FileHash ファイル名` の結果を、[リリースのページ](https://github.com/Lis-louis/suzu-desktop-focus/releases/latest)の `SHA256SUMS.txt` と比べてください。
 
 ### 自動アップデート（Windows 版 0.2.0 以降・macOS 版 0.3.0 以降）
 
@@ -257,6 +258,10 @@ powershell -File tools\send_event.ps1 '{"type":"speak","text":"おつかれさ�
 
 ウィンドウの位置の取得に、画面収録やアクセシビリティの許可は必要ありません。
 取得するのはウィンドウの位置と大きさだけで、ウィンドウの名前や中身は読み取りません。
+
+## 不具合と要望
+
+[Issues](https://github.com/Lis-louis/suzu-desktop-focus/issues/new/choose) から知らせてください。**だれでも見られるので、個人の情報（画面の写真に写ったものも）は書かないでください。** 安全にかかわる不具合は、[SECURITY](SECURITY.md) の方法で知らせてください。
 
 ## ライセンス
 

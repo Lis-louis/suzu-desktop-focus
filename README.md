@@ -36,13 +36,12 @@
 
 ## Install
 
-The installers are in **the top folder of this repository**. Download the one for your OS.
-Version 0.2.0 and later are on [Releases](https://github.com/Lis-louis/suzu-desktop-focus/releases/latest) (`SuzuSetup-<version>-x64.exe` for Windows, `Suzu-<version>.pkg` for macOS).
-
-| OS | File | Download |
+| Your computer | Download | Size |
 |---|---|---|
-| macOS | [`Suzu-0.1.0.pkg`](Suzu-0.1.0.pkg) | [Direct download](https://github.com/Lis-louis/suzu-desktop-focus/raw/main/Suzu-0.1.0.pkg) |
-| Windows | [`SuzuSetup-0.1.0.exe`](SuzuSetup-0.1.0.exe) | [Direct download](https://github.com/Lis-louis/suzu-desktop-focus/raw/main/SuzuSetup-0.1.0.exe) |
+| Mac (macOS 14 or later, Apple silicon or Intel) | [**Suzu-0.7.0.pkg**](https://github.com/Lis-louis/suzu-desktop-focus/releases/download/v0.7.0/Suzu-0.7.0.pkg) | about 4 MB |
+| Windows 10 (1809 or later) or 11, 64-bit | [**SuzuSetup-0.7.0-x64.exe**](https://github.com/Lis-louis/suzu-desktop-focus/releases/download/v0.7.0/SuzuSetup-0.7.0-x64.exe) | about 63 MB |
+
+[What's new](https://github.com/Lis-louis/suzu-desktop-focus/releases/latest) · [Earlier versions](https://github.com/Lis-louis/suzu-desktop-focus/releases)
 
 - **macOS**: open the `.pkg` and follow the installer (Welcome → License → Install). Suzu.app goes into Applications and starts when the installer finishes.
 - **Windows**: run the `.exe` and follow the setup wizard (License → Install location → Desktop icon / start at sign-in, on by default → Install). It installs for the current user, so no administrator rights are needed.
@@ -52,6 +51,8 @@ To uninstall: on macOS, quit Suzu and move it from Applications to the Trash. On
 > The installers are not code-signed yet, so the OS may warn you the first time.
 > macOS: if the .pkg is blocked, go to **System Settings → Privacy & Security** and click **Open Anyway**.
 > Windows: if SmartScreen appears, click **More info → Run anyway**.
+
+To check that your download is intact, compare the result of `shasum -a 256 <file>` (Mac) or `Get-FileHash <file>` (Windows PowerShell) with `SHA256SUMS.txt` on the [release page](https://github.com/Lis-louis/suzu-desktop-focus/releases/latest).
 
 ### Automatic updates (Windows 0.2.0+, macOS 0.3.0+)
 
@@ -258,6 +259,10 @@ powershell -File tools\send_event.ps1 '{"type":"speak","text":"Good work today!"
 
 Reading window positions needs no Screen Recording or Accessibility permission.
 The app reads only each window's position and size, never its title or contents.
+
+## Problems and requests
+
+Please use [Issues](https://github.com/Lis-louis/suzu-desktop-focus/issues/new/choose). **Anyone can read them, so do not include personal information (check your screenshots too).** Report security problems as described in [SECURITY](SECURITY.md).
 
 ## License
 
